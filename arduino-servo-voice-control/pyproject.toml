@@ -1,0 +1,12 @@
+[project]
+name = "arduino-servo-voice-control"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pyaudio>=0.2.14",
+    "pyserial>=3.5",
+    "pyttsx3>=2.99",
+    "speechrecognition>=3.16.1",
+]
