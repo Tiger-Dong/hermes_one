@@ -4,17 +4,19 @@
 功能: 按钮触发语音识别 -> 解析指令 -> 串口发送 -> 语音反馈
 
 依赖安装:
-    pip install pyserial SpeechRecognition pyttsx3
+    uv add pyserial SpeechRecognition pyttsx3 pyaudio
     brew install portaudio  (用于 pyaudio)
-    pip install pyaudio
 
 使用:
-    python voice_controller.py
+    uv run voice_controller.py
 
 硬件接线:
     - 舵机信号线 -> Arduino D9
     - 按钮 -> Arduino D2 (一端接D2, 一端接GND)
     - Arduino 通过 USB 连接 Mac
+
+Arduino 固件位置:
+    servo_controller/servo_controller.ino
 """
 
 import serial
@@ -25,6 +27,7 @@ import re
 import time
 import sys
 import threading
+from pathlib import Path
 
 
 class ServoVoiceController:
@@ -81,6 +84,23 @@ class ServoVoiceController:
             return ports[int(choice)].device
         else:
             return choice  # 用户输入了完整路径
+    
+    def get_firmware_path(self):
+        """获取 Arduino 固件路径"""
+        script_dir = Path(__file__).parent.resolve()
+        firmware_path = script_dir / "servo_controller" / "servo_controller.ino"
+        return firmware_path
+    
+    def check_firmware_exists(self):
+        """检查 Arduino 固件是否存在"""
+        firmware_path = self.get_firmware_path()
+        if firmware_path.exists():
+            print(f"✅ Arduino 固件已找到: {firmware_path}")
+            return True
+        else:
+            print(f"⚠️ Arduino 固件未找到，期望路径: {firmware_path}")
+            print("   请确保 servo_controller/servo_controller.ino 存在")
+            return False
             
     def connect(self):
         """连接 Arduino"""
@@ -267,6 +287,10 @@ class ServoVoiceController:
         print("=" * 50)
         print("🎙️ 语音控制舵机系统")
         print("=" * 50)
+        
+        # 检查固件路径
+        self.check_firmware_exists()
+        print()
         
         if not self.connect():
             sys.exit(1)
