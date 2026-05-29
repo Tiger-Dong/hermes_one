@@ -49,9 +49,27 @@ class ServoVoiceController:
         self.tts.setProperty('rate', 180)  # 语速
         self.tts.setProperty('volume', 0.9)  # 音量
         
+        # 尝试设置中文语音
+        self._set_chinese_voice()
+        
         # 当前角度 (从 Arduino 同步)
         self.current_angle = 90
         self.is_listening = False
+        
+    def _set_chinese_voice(self):
+        """尝试设置中文语音"""
+        try:
+            voices = self.tts.getProperty('voices')
+            # 查找中文语音 (Tingting, Sinji, Meijia 等)
+            for voice in voices:
+                name = voice.name.lower()
+                if any(k in name for k in ['tingting', 'sinji', 'meijia', 'chinese', 'zh']):
+                    self.tts.setProperty('voice', voice.id)
+                    print(f"[TTS] 使用中文语音: {voice.name}")
+                    return
+            print("[TTS] 未找到中文语音，使用默认语音")
+        except Exception as e:
+            print(f"[TTS] 设置语音失败: {e}")
         
     def speak(self, text):
         """语音播报"""
@@ -65,6 +83,7 @@ class ServoVoiceController:
         
         for port in ports:
             # macOS 上 Arduino 通常显示为 /dev/tty.usbmodem* 或 /dev/tty.usbserial*
+            # 也检查 /dev/cu.usbmodem* (macOS 常用)
             if 'usbmodem' in port.device or 'usbserial' in port.device:
                 print(f"找到 Arduino: {port.device} - {port.description}")
                 return port.device
@@ -112,11 +131,15 @@ class ServoVoiceController:
             self.ser = serial.Serial(port, self.BAUDRATE, timeout=self.TIMEOUT)
             time.sleep(2)  # 等待 Arduino 复位
             
+            # 清空缓冲区
+            self.ser.reset_input_buffer()
+            self.ser.reset_output_buffer()
+            
             # 等待 READY 信号
             start_time = time.time()
             while time.time() - start_time < 5:
                 if self.ser.in_waiting:
-                    line = self.ser.readline().decode('utf-8').strip()
+                    line = self.ser.readline().decode('utf-8', errors='ignore').strip()
                     print(f"[Arduino] {line}")
                     if line == "READY":
                         print("✅ Arduino 连接成功!")
@@ -128,6 +151,8 @@ class ServoVoiceController:
             
         except serial.SerialException as e:
             print(f"❌ 串口连接失败: {e}")
+            if "Resource busy" in str(e):
+                print("   提示: 串口可能被 Arduino IDE Serial Monitor 占用，请先关闭它")
             return False
             
     def send_command(self, action, angle):
@@ -137,15 +162,24 @@ class ServoVoiceController:
             return None
             
         cmd = f"{action},0,{angle}\n"
-        self.ser.write(cmd.encode())
+        try:
+            self.ser.write(cmd.encode())
+        except serial.SerialException as e:
+            print(f"❌ 发送指令失败: {e}")
+            return None
         
         # 读取响应
         start_time = time.time()
         while time.time() - start_time < 3:
             if self.ser.in_waiting:
-                response = self.ser.readline().decode('utf-8').strip()
-                print(f"[Arduino] {response}")
-                return response
+                try:
+                    response = self.ser.readline().decode('utf-8', errors='ignore').strip()
+                    if response:  # 只返回非空响应
+                        print(f"[Arduino] {response}")
+                        return response
+                except serial.SerialException as e:
+                    print(f"❌ 读取响应失败: {e}")
+                    return None
             time.sleep(0.01)
             
         print("⚠️ 未收到响应")
@@ -170,23 +204,28 @@ class ServoVoiceController:
         numbers = re.findall(r'\d+', text)
         angle = int(numbers[0]) if numbers else 0
         
-        # 判断方向/动作
+        # 判断方向/动作 (按优先级排序)
+        
+        # 1. 归零指令
         if '归零' in text or '回零' in text or '回零度' in text:
             return 'H', 0
             
+        # 2. 中间位置
         if '中间' in text or '正中' in text:
             return 'A', 90
             
-        if '转到' in text or '定位到' in text or '设置到' in text:
-            return 'A', angle
-            
+        # 3. 相对转动指令 (顺时针/逆时针)
         if '顺时针' in text or '向右' in text or '右转' in text:
             return 'R', angle
             
         if '逆时针' in text or '向左' in text or '左转' in text:
             return 'L', angle
             
-        # 模糊匹配: 如果只有数字，默认是绝对角度
+        # 4. 绝对定位指令 (转到/定位到)
+        if '转到' in text or '定位到' in text or '设置到' in text:
+            return 'A', angle
+            
+        # 5. 模糊匹配: 如果只有数字，默认是绝对角度
         if numbers and len(text) < 10:
             return 'A', angle
             
@@ -269,8 +308,9 @@ class ServoVoiceController:
         while self.ser and self.ser.is_open:
             try:
                 if self.ser.in_waiting:
-                    line = self.ser.readline().decode('utf-8').strip()
-                    print(f"[Arduino] {line}")
+                    line = self.ser.readline().decode('utf-8', errors='ignore').strip()
+                    if line:  # 只打印非空行
+                        print(f"[Arduino] {line}")
                     
                     if line == "BTN_PRESSED" and not self.is_listening:
                         self.is_listening = True

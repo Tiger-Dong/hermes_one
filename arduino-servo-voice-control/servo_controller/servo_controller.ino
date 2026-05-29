@@ -106,15 +106,23 @@ void processCommand(String cmd) {
     return;
   }
   
-  char action = cmd.charAt(0);
-  int commaIndex = cmd.indexOf(',');
-  if (commaIndex == -1) {
+  // 解析格式: <action>,<servoId>,<angle>
+  // 例如: "R,0,30" 或 "A,0,90"
+  int firstComma = cmd.indexOf(',');
+  if (firstComma == -1) {
     Serial.println("ERR,01");
     return;
   }
   
-  int servoId = cmd.substring(1, commaIndex).toInt();
-  int angle = cmd.substring(commaIndex + 1).toInt();
+  int secondComma = cmd.indexOf(',', firstComma + 1);
+  if (secondComma == -1) {
+    Serial.println("ERR,01");
+    return;
+  }
+  
+  char action = cmd.charAt(0);
+  int servoId = cmd.substring(firstComma + 1, secondComma).toInt();
+  int angle = cmd.substring(secondComma + 1).toInt();
   
   int targetAngle = currentAngle;
   
