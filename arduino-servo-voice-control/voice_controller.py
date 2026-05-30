@@ -462,14 +462,31 @@ class ServoVoiceController:
         print(f"📝 识别结果: {text}")
         cmd = self._parse_command(text)
         if cmd:
-            cmd_str, msg = cmd
-            print(f"🔧 执行: {cmd_str}")
-            new_angle = self._send_command(cmd_str)
-            if new_angle is not None:
-                self.current_angle = new_angle
-                self._speak(f"{msg}，当前角度 {new_angle} 度")
+            cmd_str, msg, servo_id = cmd
+            print(f"🔧 执行: {cmd_str} (舵机={servo_id})")
+
+            if servo_id == -1:
+                # 批量指令
+                angles = self._send_batch_command(cmd_str)
+                if angles:
+                    # 构建批量播报文案
+                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(4) if i in angles]
+                    if 'D' in cmd_str.split(',')[0]:
+                        self._speak(msg)
+                    else:
+                        self._speak(f"{msg}：{'，'.join(parts)}")
+                else:
+                    self._speak("执行失败")
             else:
-                self._speak("执行失败")
+                # 单舵机指令
+                new_angle = self._send_command(cmd_str, servo_id)
+                if new_angle is not None:
+                    self.current_angles[servo_id] = new_angle
+                    if servo_id == 0:
+                        self.current_angle = new_angle
+                    self._speak(f"{msg}，当前角度 {new_angle} 度")
+                else:
+                    self._speak("执行失败")
         else:
             self._speak(f"听到：{text}，但无法理解")
 
