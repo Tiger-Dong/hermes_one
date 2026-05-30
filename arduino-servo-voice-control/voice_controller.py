@@ -212,7 +212,6 @@ class ServoVoiceController:
             # Arduino 重启后需要等待初始化完成
             print("⏳ 等待 Arduino 初始化...")
             time.sleep(2.5)
-            self.serial_conn.reset_input_buffer()
 
             # 读取 READY 信号
             resp = self.serial_conn.readline().decode().strip()
@@ -270,15 +269,6 @@ class ServoVoiceController:
             return None
 
     # ─── 指令解析 ───
-
-    # 指令映射: 串口命令 -> (动作代码, 中文描述)
-    CMD_MAP = {
-        'R': ('顺时针转动', lambda a, c: min(180, c + a)),
-        'L': ('逆时针转动', lambda a, c: max(0, c - a)),
-        'A': ('转到', lambda a, c: a),
-        'H': ('归零', lambda a, c: 0),
-    }
-
     def _parse_command(self, text: str) -> Optional[tuple]:
         """解析语音指令，直接返回 (串口命令, 中文描述)"""
         text = text.lower().strip()
