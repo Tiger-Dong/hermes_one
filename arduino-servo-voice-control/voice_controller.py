@@ -40,7 +40,7 @@ class ServoVoiceController:
     """语音控制舵机控制器 - Whisper 离线语音识别"""
 
     # 串口配置
-    BAUDRATE = 115200
+    BAUDRATE = 9600
 
     # Whisper 配置
     WHISPER_MODEL_NAME = "medium"
@@ -209,15 +209,19 @@ class ServoVoiceController:
 
         try:
             self.serial_conn = serial.Serial(port, self.BAUDRATE, timeout=2)
-            time.sleep(2)
+            # Arduino 重启后需要等待初始化完成
+            print("⏳ 等待 Arduino 初始化...")
+            time.sleep(2.5)
             self.serial_conn.reset_input_buffer()
+
+            # 读取 READY 信号
             resp = self.serial_conn.readline().decode().strip()
             if resp == "READY":
-                print(f"✅ Arduino 已连接 ({port})")
+                print(f"✅ Arduino 已连接 ({port}, {self.BAUDRATE}bps)")
                 self._speak("系统启动完成，请按下按钮开始")
                 return True
             else:
-                print(f"⚠️ 连接成功但收到: {resp}")
+                print(f"⚠️ 连接成功但收到非预期响应: '{resp}'，继续尝试")
                 return True
         except Exception as e:
             print(f"❌ 串口连接失败 ({port}): {e}")
@@ -244,10 +248,16 @@ class ServoVoiceController:
         try:
             self.serial_conn.write((cmd + '\n').encode())
             resp = self.serial_conn.readline().decode().strip()
+
             if resp.startswith("OK,"):
                 return int(resp.split(",")[1])
+            elif resp.startswith("ERR,"):
+                err_code = resp.split(",")[1] if "," in resp else "未知"
+                print(f"❌ Arduino 错误码: ERR_{err_code}")
+                self._speak(f"执行错误，代码 {err_code}")
+                return self.current_angle
             else:
-                print(f"⚠️ Arduino 响应: {resp}")
+                print(f"⚠️ Arduino 非预期响应: '{resp}'")
                 return self.current_angle
         except Exception as e:
             print(f"❌ 串口通信失败: {e}")
@@ -347,8 +357,14 @@ class ServoVoiceController:
                     if line == "BTN_PRESSED":
                         print("🔘 检测到按钮按下!")
                         return True
+                    elif line == "BTN_RELEASED":
+                        # 按钮释放信号，忽略
+                        pass
                     elif line.startswith("OK,"):
                         # 忽略状态响应
+                        pass
+                    elif line.startswith("ERR,"):
+                        # 忽略错误响应
                         pass
                     elif line:
                         print(f"   [Arduino] {line}")
