@@ -332,28 +332,129 @@ class ServoVoiceController:
 
     # ─── 指令解析 ───
 
+    def _extract_servo_id(self, text: str) -> Optional[int]:
+        """从文本中提取舵机编号
+
+        识别模式 (优先级从高到低):
+        - "舵机一号/舵机二号/..." → ID 0/1/2/3
+        - "舵机一/舵机二/..." → ID 0/1/2/3
+        - "舵机1/舵机2/..." → ID 0/1/2/3 (自动 -1)
+        - "一号/二号/..." → ID 0/1/2/3
+        - 未识别 → None (使用默认舵机 #0)
+        """
+        cn_num_map = {'一': 0, '二': 1, '两': 1, '三': 2, '四': 3}
+
+        # 模式 1: "舵机X号" (X 为中文数字) — 最高优先级
+        m = re.search(r'舵机(一|二|两|三|四)号', text)
+        if m:
+            return cn_num_map[m.group(1)]
+
+        # 模式 2: "舵机X" (X 为中文数字，无"号")
+        m = re.search(r'舵机(一|二|两|三|四)(?!号)', text)
+        if m:
+            return cn_num_map[m.group(1)]
+
+        # 模式 3: "舵机1/2/3/4"
+        m = re.search(r'舵机([1-4])', text)
+        if m:
+            return int(m.group(1)) - 1
+
+        # 模式 4: "X号" (无前缀)
+        m = re.search(r'(一|二|两|三|四)号', text)
+        if m:
+            return cn_num_map[m.group(1)]
+
+        return None
+
+    def _is_servo_mentioned(self, text: str) -> bool:
+        """文本中是否明确提及了舵机"""
+        return bool(re.search(r'舵机|一[号度]|二[号度]|三[号度]|四[号度]', text))
+
+    def _extract_angle(self, text: str, servo_id: Optional[int]) -> int:
+        """从文本中提取角度数字
+
+        当指定了舵机编号时，排除舵机编号数字（如"舵机2"中的2），
+        取剩余数字中的第一个作为角度。
+        """
+        if servo_id is not None and servo_id > 0:
+            # 移除舵机编号相关数字，避免误取
+            cleaned = re.sub(r'舵机[1-4]', '', text)
+            numbers = re.findall(r'\d+', cleaned)
+        else:
+            numbers = re.findall(r'\d+', text)
+        return int(numbers[0]) if numbers else 0
+
+    def _servo_id_to_cn(self, servo_id: int) -> str:
+        """舵机 ID 转中文名称: 0→一, 1→二, ..."""
+        names = ['一', '二', '三', '四']
+        if 0 <= servo_id < len(names):
+            return names[servo_id]
+        return str(servo_id)
+
     def _parse_command(self, text: str) -> Optional[tuple]:
-        """解析语音/文本指令，返回 (串口命令, 中文描述)"""
+        """解析语音/文本指令，返回 (串口命令, 中文描述, 舵机ID)
+
+        舵机ID: -1 表示批量操作, 0 表示默认舵机, 1-3 表示指定舵机
+        """
         text = re.sub(r'[，。？！、；：''"" ]+', ' ', text.lower().strip())
         text = re.sub(r'\s+', ' ', text)
         print(f"   [解析] '{text}'")
 
+        # ── 批量指令 ──
+        if any(kw in text for kw in ['全部归零', '所有归零', '全部回零', '所有回零']):
+            return ('D,0', '所有舵机归零', -1)
+        if any(kw in text for kw in ['全部归位', '所有归位', '全部复位', '所有复位']):
+            return ('D,90', '所有舵机归位', -1)
+        if any(kw in text for kw in ['汇报状态', '舵机状态', '所有状态', '全部状态', '状态']):
+            return ('Q', '查询所有舵机状态', -1)
+
+        # ── 提取舵机编号 ──
+        servo_id = self._extract_servo_id(text)
+        if servo_id is None:
+            servo_id = 0
+
+        # ── 特殊指令 ──
         if any(kw in text for kw in ['归零', '回零', '复位', '重置']):
-            return ('H,0', '归零')
+            if servo_id == 0:
+                return ('H,0', '归零', 0)
+            else:
+                return (f'H,{servo_id},0', f'{self._servo_id_to_cn(servo_id)}号舵机归零', servo_id)
+
         if any(kw in text for kw in ['中间', '中间位置']):
-            return ('A,90', '转到 90 度')
+            if servo_id == 0:
+                return ('A,90', '转到 90 度', 0)
+            else:
+                return (f'A,{servo_id},90', f'{self._servo_id_to_cn(servo_id)}号舵机转到 90 度', servo_id)
 
-        numbers = re.findall(r'\d+', text)
-        angle = int(numbers[0]) if numbers else 0
+        # ── 方向 + 角度指令 ──
+        angle = self._extract_angle(text, servo_id)
+        servo_mentioned = self._is_servo_mentioned(text)
 
-        if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-            return (f'R,{angle}', f'顺时针转动 {angle} 度')
-        if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-            return (f'L,{angle}', f'逆时针转动 {angle} 度')
-        if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-            return (f'A,{angle}', f'转到 {angle} 度')
-        if numbers and len(text.replace(' ', '')) <= 5:
-            return (f'A,{angle}', f'转到 {angle} 度')
+        if servo_mentioned or servo_id > 0:
+            # 指定舵机 → V2 格式
+            if servo_id == 0:
+                servo_name = '一号舵机'
+            else:
+                servo_name = f'{self._servo_id_to_cn(servo_id)}号舵机'
+            if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
+                return (f'R,{servo_id},{angle}', f'{servo_name}顺时针转动 {angle} 度', servo_id)
+            if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
+                return (f'L,{servo_id},{angle}', f'{servo_name}逆时针转动 {angle} 度', servo_id)
+            if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
+                return (f'A,{servo_id},{angle}', f'{servo_name}转到 {angle} 度', servo_id)
+        else:
+            # 未指定舵机 → V1 格式 (向后兼容)
+            if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
+                return (f'R,{angle}', f'顺时针转动 {angle} 度', 0)
+            if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
+                return (f'L,{angle}', f'逆时针转动 {angle} 度', 0)
+            if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
+                return (f'A,{angle}', f'转到 {angle} 度', 0)
+            # 纯数字短文本
+            numbers = re.findall(r'\d+', text)
+            if numbers and len(text.replace(' ', '')) <= 5:
+                return (f'A,{angle}', f'转到 {angle} 度', 0)
+
         return None
 
     def _process_input(self, text: str):
