@@ -63,9 +63,10 @@ class ServoVoiceController:
         self.running = True
         self.serial_conn: Optional[serial.Serial] = None
         self.whisper_model = None
-        self.engine = pyttsx3.init()
+        self.tts = pyttsx3.init()        
         self._setup_tts()
         self.t2s_converter = opencc.OpenCC('t2s') # tc2.json
+        self._load_whisper_model()
 
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -74,21 +75,28 @@ class ServoVoiceController:
         self.running = False
 
     def _setup_tts(self):
-        rate = self.engine.getProperty('rate')
-        self.engine.setProperty('rate', int(rate * 0.9))
-        voices = self.engine.getProperty('voices')
+        self.tts.setProperty('rate', 180)  # 语速
+        self.tts.setProperty('volume', 0.9)  # 音量
+        voices = self.tts.getProperty('voices')
         for v in voices:
             name = v.name.lower()
-            if any(kw in name for kw in ['tingting', 'sinji', 'meijia', 'xiao', 'zh', 'zh-cn', 'albert']):
-                self.engine.setProperty('voice', v.id)
+            if any(kw in name for kw in ['tingting', 'sinji', 'meijia', 'xiao', 'zh', 'zh-cn', ]): # 'albert' can't speak chinese
+                self.tts.setProperty('voice', v.id)
+                print(f"✅ TTS 语音设置为: {v.name}")
                 break
 
     # ─── Whisper 语音识别 ───
 
     def _load_whisper_model(self):
-        print(f"🤖 正在加载 Whisper 模型 ({self.WHISPER_MODEL_NAME})...")
-        self.whisper_model = whisper.load_model(self.WHISPER_MODEL_NAME)
-        print("✅ Whisper 模型加载完成!")
+        try:
+            print(f"🤖 正在加载 Whisper 模型 ({self.WHISPER_MODEL_NAME})...")
+            self.whisper_model = whisper.load_model(self.WHISPER_MODEL_NAME)
+            print(f"✅ Whisper 模型 ({self.WHISPER_MODEL_NAME}) 加载完成!")
+        except Exception as e:
+            print(f"\n❌ 模型下载失败: {e}")
+            print("   首次运行 voice_controller.py 时会自动尝试下载")
+            print("   也可手动下载后放入: ~/.cache/whisper/")
+            sys.exit(1)
 
     def _record_audio(self) -> Optional[str]:
         pa = pyaudio.PyAudio()
@@ -174,8 +182,8 @@ class ServoVoiceController:
     def _speak(self, text: str):
         print(f"🔊 {text}")
         try:
-            self.engine.say(text)
-            self.engine.runAndWait()
+            self.tts.say(text)
+            self.tts.runAndWait()
         except Exception as e:
             print(f"⚠️ TTS 失败: {e}")
 
@@ -376,9 +384,6 @@ class ServoVoiceController:
             self._speak(f"听到你说：{text}，但无法理解指令")
 
     def text_control(self):
-        if not self.whisper_model:
-            self._load_whisper_model()
-
         while self.running:
             try:
                 text = input("🎤 请输入指令: ").strip()

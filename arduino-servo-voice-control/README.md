@@ -168,3 +168,11 @@ arduino-servo-voice-control/
 ## 许可证
 
 MIT
+
+--- 
+# debug
+
+## 系统乱喊
+* self.tts.setProperty('voice', v.id) 选择了 Albert, 不能说中文，一说就乱
+## 识别出现繁体字
+* install opencc
