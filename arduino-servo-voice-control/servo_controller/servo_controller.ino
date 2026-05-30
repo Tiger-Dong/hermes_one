@@ -31,7 +31,7 @@ const char CMD_STATUS = 'S';   // 查询状态
 const char CMD_BUTTON = 'B';   // 按钮按下通知
 
 // 串口配置
-const int BAUDRATE = 115200;
+const unsigned long BAUDRATE = 115200;
 
 Servo servo;
 int currentAngle = SERVO_INIT;
@@ -109,23 +109,16 @@ void processCommand(String cmd) {
     return;
   }
   
-  // 解析格式: <action>,<servoId>,<angle>
-  // 例如: "R,0,30" 或 "A,0,90"
+  // 解析格式: <action>,<angle>
+  // 例如: "R,30" 或 "A,90"
   int firstComma = cmd.indexOf(',');
   if (firstComma == -1) {
-    Serial.println("ERR,01");
-    return;
-  }
-  
-  int secondComma = cmd.indexOf(',', firstComma + 1);
-  if (secondComma == -1) {
-    Serial.println("ERR,01");
+    Serial.println("ERR,02");
     return;
   }
   
   char action = cmd.charAt(0);
-  int servoId = cmd.substring(firstComma + 1, secondComma).toInt();
-  int angle = cmd.substring(secondComma + 1).toInt();
+  int angle = cmd.substring(firstComma + 1).toInt();
   
   int targetAngle = currentAngle;
   
