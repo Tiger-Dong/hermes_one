@@ -30,6 +30,9 @@ const char CMD_HOME = 'H';     // 归零
 const char CMD_STATUS = 'S';   // 查询状态
 const char CMD_BUTTON = 'B';   // 按钮按下通知
 
+// 串口配置
+const int BAUDRATE = 115200;
+
 Servo servo;
 int currentAngle = SERVO_INIT;
 bool buttonPressed = false;
@@ -37,7 +40,7 @@ unsigned long lastDebounceTime = 0;
 const unsigned long DEBOUNCE_DELAY = 50;  // 消抖 50ms
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(BAUDRATE);
   
   // 初始化引脚
   pinMode(BUTTON_PIN, INPUT_PULLUP);

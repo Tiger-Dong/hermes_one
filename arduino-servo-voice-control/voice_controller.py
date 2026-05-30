@@ -40,7 +40,7 @@ class ServoVoiceController:
     """语音控制舵机控制器 - Whisper 离线语音识别"""
 
     # 串口配置
-    BAUDRATE = 9600
+    BAUDRATE = 115200
 
     # Whisper 配置
     WHISPER_MODEL_NAME = "medium"
@@ -271,25 +271,29 @@ class ServoVoiceController:
 
     # ─── 指令解析 ───
 
-    def _parse_command(self, text: str) -> Optional[tuple]:
-        """解析语音指令，返回 (action, angle) 元组
+    # 指令映射: 串口命令 -> (动作代码, 中文描述)
+    CMD_MAP = {
+        'R': ('顺时针转动', lambda a, c: min(180, c + a)),
+        'L': ('逆时针转动', lambda a, c: max(0, c - a)),
+        'A': ('转到', lambda a, c: a),
+        'H': ('归零', lambda a, c: 0),
+    }
 
-        action: 'cw' 顺时针, 'ccw' 逆时针, 'abs' 绝对角度, 'home' 归零
-        """
+    def _parse_command(self, text: str) -> Optional[tuple]:
+        """解析语音指令，直接返回 (串口命令, 中文描述)"""
         text = text.lower().strip()
-        # 去除标点，统一空格
         text = re.sub(r'[，。？！、；：''"" ]+', ' ', text)
         text = re.sub(r'\s+', ' ', text)
 
         print(f"   [解析] 清洗后文本: '{text}'")
 
-        # 归零 / 回零
+        # 归零
         if any(kw in text for kw in ['归零', '回零', '回到零位', '复位', '重置']):
-            return ('home', 0)
+            return ('H,0,0', '归零')
 
         # 转到中间
         if any(kw in text for kw in ['转到中间', '到中间', '中间位置', '中间']):
-            return ('abs', 90)
+            return ('A,0,90', '转到 90 度')
 
         # 提取数字
         numbers = re.findall(r'\d+', text)
@@ -297,43 +301,28 @@ class ServoVoiceController:
 
         # 顺时针 / 向右
         if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-            return ('cw', angle)
+            return (f'R,0,{angle}', f'顺时针转动 {angle} 度')
 
         # 逆时针 / 向左
         if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-            return ('ccw', angle)
+            return (f'L,0,{angle}', f'逆时针转动 {angle} 度')
 
-        # 绝对角度 - "转到 X 度" / "调到 X 度" / "X 度"
+        # 绝对角度
         if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-            return ('abs', angle)
+            return (f'A,0,{angle}', f'转到 {angle} 度')
 
-        # 如果只有数字，默认当作绝对角度
+        # 纯数字 -> 绝对角度
         if numbers and len(text.replace(' ', '')) <= 5:
-            return ('abs', angle)
+            return (f'A,0,{angle}', f'转到 {angle} 度')
 
         return None
 
-    def _execute_command(self, action: str, angle: int):
-        if action == 'cw':
-            cmd = f"R,0,{angle}"
-            msg = f"顺时针转动 {angle} 度"
-        elif action == 'ccw':
-            cmd = f"L,0,{angle}"
-            msg = f"逆时针转动 {angle} 度"
-        elif action == 'abs':
-            cmd = f"A,0,{angle}"
-            msg = f"转到 {angle} 度"
-        elif action == 'home':
-            cmd = "H,0,0"
-            msg = "归零"
-        else:
-            return
-
+    def _execute_command(self, cmd: str, msg: str):
+        """执行串口命令并语音反馈"""
         new_angle = self._send_command(cmd)
         if new_angle is not None:
             self.current_angle = new_angle
-            feedback = f"{msg}，当前角度 {new_angle} 度"
-            self._speak(feedback)
+            self._speak(f"{msg}，当前角度 {new_angle} 度")
         else:
             self._speak("执行失败，请重试")
 
@@ -393,9 +382,9 @@ class ServoVoiceController:
         cmd = self._parse_command(text)
 
         if cmd:
-            action, angle = cmd
-            print(f"🔧 执行指令: {action} {angle}")
-            self._execute_command(action, angle)
+            cmd_str, msg = cmd
+            print(f"🔧 执行指令: {cmd_str}")
+            self._execute_command(cmd_str, msg)
         else:
             self._speak(f"听到你说：{text}，但无法理解指令")
 
@@ -411,9 +400,9 @@ class ServoVoiceController:
             print(f"📝 识别结果: {text}")
             cmd = self._parse_command(text)
             if cmd:
-                action, angle = cmd
-                print(f"🔧 执行指令: {action} {angle}")
-                self._execute_command(action, angle)
+                cmd_str, msg = cmd
+                print(f"🔧 执行指令: {cmd_str}")
+                self._execute_command(cmd_str, msg)
             else:
                 self._speak("无法理解指令，请重试")
 
