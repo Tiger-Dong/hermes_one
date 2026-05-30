@@ -55,6 +55,7 @@ class ServoVoiceController:
     def __init__(self, test_mode: bool = False):
         self.test_mode = test_mode
         self.current_angle = 90
+        self.current_angles = {0: 90, 1: 90, 2: 90, 3: 90}  # 多舵机角度
         self.running = True
         self.serial_conn: Optional[serial.Serial] = None
         self.whisper_model = None
@@ -191,22 +192,130 @@ class ServoVoiceController:
             self._speak("连接失败，请重新检查")
             return False
 
-    def _send_command(self, cmd: str) -> Optional[int]:
-        """发送串口命令，返回新角度或 None"""
+    def _send_command(self, cmd: str, servo_id: int = 0) -> Optional[int]:
+        """发送串口命令，返回新角度或 None
+
+        Args:
+            cmd: 串口命令字符串 (如 'R,30' 或 'R,0,30')
+            servo_id: 舵机 ID，默认 0。用于构建 V2 格式命令和解析响应
+        """
+        # 判断是否需要追加舵机 ID
+        comma_count = cmd.count(',')
+        if comma_count == 1:
+            # V1 格式: action,value → 转为 V2: action,id,value
+            parts = cmd.split(',', 1)
+            serial_cmd = f"{parts[0]},{servo_id},{parts[1]}"
+        else:
+            # V2 格式 (已含舵机ID) 或 Q/S 等单参数命令 → 直接发送
+            serial_cmd = cmd
+
         if self.test_mode:
-            # 模拟执行
-            action = cmd[0]
-            val = int(cmd.split(',')[1])
+            # 模拟执行 — 直接从 cmd 解析 (不经过 serial_cmd 重建)
+            action = cmd.split(',')[0]
+
+            # 确定实际的舵机 ID 和值
+            if comma_count >= 2:
+                # V2 格式: action,id,value
+                parts = cmd.split(',')
+                actual_id = int(parts[1])
+                value = int(parts[2])
+            elif comma_count == 1:
+                # V1 格式: action,value (用传入的 servo_id)
+                actual_id = servo_id
+                value = int(cmd.split(',')[1])
+            else:
+                actual_id = servo_id
+                value = 0
+
             if action == 'R':
-                self.current_angle += val
+                self.current_angles[actual_id] -= value
             elif action == 'L':
-                self.current_angle -= val
+                self.current_angles[actual_id] += value
             elif action == 'A':
-                self.current_angle = val
+                self.current_angles[actual_id] = value
             elif action == 'H':
-                self.current_angle = 0
-            self.current_angle = max(0, min(180, self.current_angle))
-            return self.current_angle
+                self.current_angles[actual_id] = 0
+            # S 命令: 查询状态，不修改角度
+
+            self.current_angles[actual_id] = max(0, min(180, self.current_angles[actual_id]))
+            # 同步 current_angle (向后兼容)
+            if actual_id == 0:
+                self.current_angle = self.current_angles[0]
+            return self.current_angles[actual_id]
+
+        if not self.serial_conn or not self.serial_conn.is_open:
+            if not self._connect_serial():
+                return None
+        if not self.serial_conn or not self.serial_conn.is_open:
+            return None
+        try:
+            self.serial_conn.write((serial_cmd + '\n').encode())
+            resp = self.serial_conn.readline().decode().strip()
+            return self._parse_response(resp, servo_id)
+        except Exception as e:
+            print(f"❌ 通信失败: {e}")
+            self.serial_conn = None
+            return None
+
+    def _parse_response(self, resp: str, servo_id: int = 0) -> Optional[int]:
+        """解析 Arduino 响应
+
+        支持:
+        - V2:  OK,ID,angle  → 返回 angle
+        - V1:  OK,angle     → 返回 angle
+        - ERR: ERR,code     → 返回当前角度
+        - ALL: ALL,0:a,1:b,2:c,3:d → 更新所有角度，返回 None
+        """
+        if resp.startswith("ALL,"):
+            # 批量状态响应: ALL,0:angle,1:angle,...
+            self._parse_all_response(resp)
+            return None
+        if resp.startswith("OK,"):
+            parts = resp.split(",")
+            if len(parts) == 3:
+                # V2 格式: OK,ID,angle
+                angle = int(parts[2])
+            elif len(parts) == 2:
+                # V1 格式: OK,angle
+                angle = int(parts[1])
+            else:
+                print(f"⚠️ 非预期响应: '{resp}'")
+                return self.current_angles.get(servo_id, self.current_angle)
+            return angle
+        elif resp.startswith("ERR,"):
+            print(f"❌ 错误码: {resp}")
+            return self.current_angles.get(servo_id, self.current_angle)
+        else:
+            print(f"⚠️ 非预期响应: '{resp}'")
+            return self.current_angles.get(servo_id, self.current_angle)
+
+    def _parse_all_response(self, resp: str):
+        """解析 ALL,0:angle,1:angle,... 批量状态"""
+        data = resp[4:]  # 去掉 'ALL,'
+        for pair in data.split(","):
+            if ':' in pair:
+                idx, angle = pair.split(":")
+                idx = int(idx)
+                self.current_angles[idx] = int(angle)
+                if idx == 0:
+                    self.current_angle = int(angle)
+
+    def _send_batch_command(self, cmd: str) -> Optional[dict]:
+        """发送批量命令 (D/Q)，返回所有舵机角度字典或 None"""
+        if self.test_mode:
+            action = cmd.split(',')[0]
+            if action == 'D':
+                value = int(cmd.split(',')[1]) if ',' in cmd else 0
+                for i in range(4):
+                    self.current_angles[i] = value
+                if self.current_angles[0] == 0:
+                    self.current_angle = 0
+                else:
+                    self.current_angle = self.current_angles[0]
+                return dict(self.current_angles)
+            elif action == 'Q':
+                return dict(self.current_angles)
+            return None
 
         if not self.serial_conn or not self.serial_conn.is_open:
             if not self._connect_serial():
@@ -214,16 +323,10 @@ class ServoVoiceController:
         try:
             self.serial_conn.write((cmd + '\n').encode())
             resp = self.serial_conn.readline().decode().strip()
-            if resp.startswith("OK,"):
-                return int(resp.split(",")[1])
-            elif resp.startswith("ERR,"):
-                print(f"❌ 错误码: {resp}")
-                return self.current_angle
-            else:
-                print(f"⚠️ 非预期响应: '{resp}'")
-                return self.current_angle
+            self._parse_all_response(resp)
+            return dict(self.current_angles)
         except Exception as e:
-            print(f"❌ 通信失败: {e}")
+            print(f"❌ 批量命令失败: {e}")
             self.serial_conn = None
             return None
 
