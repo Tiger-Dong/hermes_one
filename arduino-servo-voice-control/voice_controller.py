@@ -23,6 +23,7 @@ import wave
 import re
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
+import opencc
 
 if TYPE_CHECKING:
     from whisper import WhisperModel
@@ -42,7 +43,7 @@ class ServoVoiceController:
     BAUDRATE = 115200
 
     # Whisper 配置
-    WHISPER_MODEL_NAME = "base"
+    WHISPER_MODEL_NAME = "medium"
     WHISPER_LANGUAGE = "zh"
 
     # 录音配置
@@ -64,6 +65,7 @@ class ServoVoiceController:
         self.whisper_model = None
         self.engine = pyttsx3.init()
         self._setup_tts()
+        self.t2s_converter = opencc.OpenCC('t2s') # tc2.json
 
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -154,9 +156,12 @@ class ServoVoiceController:
                 wav_path,
                 language=self.WHISPER_LANGUAGE,
                 verbose=False,
+                fp16=False
             )
             text = result.get('text', '').strip().strip('.')
-            return text if text else None
+            # 对识别出的文本进行转换
+            simplified_text = self.t2s_converter.convert(text)
+            return simplified_text if simplified_text else None
         except Exception as e:
             print(f"❌ Whisper 识别失败: {e}")
             return None
@@ -255,7 +260,7 @@ class ServoVoiceController:
         """
         text = text.lower().strip()
         # 去除标点，统一空格
-        text = re.sub(r'[，。？！、；：''""\s]+', ' ', text)
+        text = re.sub(r'[，。？！、；：''"" ]+', ' ', text)
         text = re.sub(r'\s+', ' ', text)
 
         print(f"   [解析] 清洗后文本: '{text}'")

@@ -16,7 +16,7 @@ import sys
 
 
 def main():
-    model_size = "base"
+    model_size = "medium"  # 可选 tiny, base, small, medium, large
     print(f"🤖 正在下载 Whisper 模型 ({model_size}, ~150MB)...")
     print("   首次下载后会自动缓存，后续启动直接使用缓存")
     print("   这可能需要几分钟，请耐心等待...\n")
