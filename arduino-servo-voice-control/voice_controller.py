@@ -231,11 +231,11 @@ class ServoVoiceController:
     def _send_command(self, cmd: str) -> Optional[int]:
         if self.test_mode:
             if cmd.startswith("R,"):
-                self.current_angle += int(cmd.split(",")[2])
+                self.current_angle += int(cmd.split(",")[1])
             elif cmd.startswith("L,"):
-                self.current_angle -= int(cmd.split(",")[2])
+                self.current_angle -= int(cmd.split(",")[1])
             elif cmd.startswith("A,"):
-                self.current_angle = int(cmd.split(",")[2])
+                self.current_angle = int(cmd.split(",")[1])
             elif cmd.startswith("H,"):
                 self.current_angle = 0
             self.current_angle = max(0, min(180, self.current_angle))
@@ -289,11 +289,11 @@ class ServoVoiceController:
 
         # 归零
         if any(kw in text for kw in ['归零', '回零', '回到零位', '复位', '重置']):
-            return ('H,0,0', '归零')
+            return ('H,0', '归零')
 
         # 转到中间
         if any(kw in text for kw in ['转到中间', '到中间', '中间位置', '中间']):
-            return ('A,0,90', '转到 90 度')
+            return ('A,90', '转到 90 度')
 
         # 提取数字
         numbers = re.findall(r'\d+', text)
@@ -301,19 +301,19 @@ class ServoVoiceController:
 
         # 顺时针 / 向右
         if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-            return (f'R,0,{angle}', f'顺时针转动 {angle} 度')
+            return (f'R,{angle}', f'顺时针转动 {angle} 度')
 
         # 逆时针 / 向左
         if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-            return (f'L,0,{angle}', f'逆时针转动 {angle} 度')
+            return (f'L,{angle}', f'逆时针转动 {angle} 度')
 
         # 绝对角度
         if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-            return (f'A,0,{angle}', f'转到 {angle} 度')
+            return (f'A,{angle}', f'转到 {angle} 度')
 
         # 纯数字 -> 绝对角度
         if numbers and len(text.replace(' ', '')) <= 5:
-            return (f'A,0,{angle}', f'转到 {angle} 度')
+            return (f'A,{angle}', f'转到 {angle} 度')
 
         return None
 
