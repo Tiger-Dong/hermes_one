@@ -131,11 +131,11 @@ void processCommand(String cmd) {
   
   switch (action) {
     case CMD_REL_CW:  // R - 相对顺时针
-      targetAngle = currentAngle + angle;
+      targetAngle = currentAngle - angle;
       break;
       
     case CMD_REL_CCW: // L - 相对逆时针
-      targetAngle = currentAngle - angle;
+      targetAngle = currentAngle + angle;
       break;
       
     case CMD_ABS:     // A - 绝对角度
