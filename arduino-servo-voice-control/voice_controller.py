@@ -342,17 +342,18 @@ class ServoVoiceController:
 
     def _is_servo_mentioned(self, text: str) -> bool:
         """文本中是否明确提及了舵机"""
-        return bool(re.search(r'舵机|一[号度]|二[号度]', text))
+        return bool(re.search(r'舵机|[12一二][号度]', text))
 
     def _extract_angle(self, text: str, servo_id: Optional[int]) -> int:
         """从文本中提取角度数字
 
-        当指定了舵机编号时，排除舵机编号数字（如"舵机2"中的2），
+        当指定了舵机编号时，排除舵机编号相关表达，
         取剩余数字中的第一个作为角度。
         """
-        if servo_id is not None and servo_id > 0:
-            # 移除舵机编号相关数字，避免误取
-            cleaned = re.sub(r'舵机[1-2]', '', text)
+        if servo_id is not None:
+            # 清理所有可能的舵机编号表达，避免误取
+            cleaned = re.sub(r'舵机[1-2一二两]', '', text)
+            cleaned = re.sub(r'[1-2一二两]号', '', cleaned)
             numbers = re.findall(r'\d+', cleaned)
         else:
             numbers = re.findall(r'\d+', text)

@@ -170,6 +170,11 @@ class TestParseCommandMultiServo(unittest.TestCase):
         result = self.ctrl._parse_command("舵机2向右30度")
         self.assertEqual(result, ('R,1,30', '二号舵机顺时针转动 30 度', 1))
 
+    def test_servo_1_large_angle(self):
+        """1号向右150度 — 编号数字不应误取为角度"""
+        result = self.ctrl._parse_command("1号向右150度")
+        self.assertEqual(result, ('R,0,150', '一号舵机顺时针转动 150 度', 0))
+
     def test_servo_3_not_recognized(self):
         """舵机三号不再是有效 ID"""
         result = self.ctrl._parse_command("舵机三号归零")
