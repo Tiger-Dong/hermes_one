@@ -631,8 +631,13 @@ class ServoVoiceController:
                     self._speak("执行失败")
 
             elif device_type == 'stepper':
-                # V3: 步进指令 — 暂时 TTS 提示待实现
-                self._speak(f"步进指令: {msg}，待硬件支持")
+                # V3: 步进指令 — 实际发送并更新状态
+                new_angle = self._send_command(cmd_str, device_id)
+                if new_angle is not None:
+                    self.stepper_angles[device_id] = new_angle
+                    self._speak(msg)
+                else:
+                    self._speak("执行失败")
         else:
             self._speak(f"听到：{text}，但无法理解")
 
