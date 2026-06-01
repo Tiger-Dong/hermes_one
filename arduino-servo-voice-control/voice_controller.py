@@ -555,23 +555,32 @@ class ServoVoiceController:
                 # 批量指令 — V3 扩展为所有设备
                 if cmd_str.startswith('D'):
                     angles = self._send_batch_command(cmd_str)
-                    if angles:
+                    if angles is not None:
+                        # V3: 批量归零同时清零步进状态
+                        for i in range(2):
+                            self.stepper_angles[i] = 0
+                            self.stepper_running[i] = False
                         self._speak(msg)
                     else:
                         self._speak("执行失败")
                 elif cmd_str == 'E':
-                    # V3: 查询所有设备 — 暂时保留现有逻辑
+                    # V3: 查询所有设备 — 舵机 + 步进
                     angles = self._send_batch_command('Q')
-                    if angles:
+                    if angles is not None:
                         parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
+                        # 步进状态
+                        for i in range(2):
+                            parts.append(f'步进{i}:{self.stepper_angles[i]}度')
                         self._speak(f"{msg}：{'，'.join(parts)}")
                     else:
                         self._speak("执行失败")
                 elif cmd_str == 'F':
+                    for i in range(2):
+                        self.stepper_running[i] = False
                     self._speak(msg)
                 else:
                     angles = self._send_batch_command(cmd_str)
-                    if angles:
+                    if angles is not None:
                         parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
                         if 'D' in cmd_str.split(',')[0]:
                             self._speak(msg)
