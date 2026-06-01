@@ -162,7 +162,6 @@ class ArduinoStepperProtocol:
         return "ERR,04"
 
 
-@unittest.skip("V3 步进协议待 Task 7 Arduino 固件实现 — 去掉本行即启用")
 class TestStepperAbsolute(unittest.TestCase):
     """步进绝对角度 T,<id>,<angle>,<speed>"""
 
@@ -186,7 +185,6 @@ class TestStepperAbsolute(unittest.TestCase):
         self.assertEqual(resp, "OKS,0,90")  # 450 % 360 = 90
 
 
-@unittest.skip("V3 步进协议待 Task 7 实现")
 class TestStepperRelative(unittest.TestCase):
     """步进相对旋转 U/V"""
 
@@ -212,7 +210,6 @@ class TestStepperRelative(unittest.TestCase):
         self.assertEqual(resp, "OKS,0,20")  # 350+30=380 mod 360=20
 
 
-@unittest.skip("V3 步进协议待 Task 7 实现")
 class TestStepperContinuous(unittest.TestCase):
     """步进连续旋转 X / 停止 Z / 归零 W / 设速 C"""
 
@@ -248,7 +245,6 @@ class TestStepperContinuous(unittest.TestCase):
         self.assertEqual(self.sim.stepper_speeds[0], 2)
 
 
-@unittest.skip("V3 步进协议待 Task 7 实现")
 class TestBatchAndQuery(unittest.TestCase):
     """批量命令 D/E/F + 查询 Q"""
 
@@ -284,7 +280,6 @@ class TestBatchAndQuery(unittest.TestCase):
         self.assertEqual(resp, "ALL,0:90,1:90")
 
 
-@unittest.skip("V3 步进协议待 Task 7 实现")
 class TestStepperErrors(unittest.TestCase):
     """步进错误处理"""
 
@@ -314,7 +309,6 @@ class TestStepperErrors(unittest.TestCase):
         self.assertEqual(resp, "ERR,01")
 
 
-@unittest.skip("V3 步进协议待 Task 7 实现")
 class TestServoStillWorks(unittest.TestCase):
     """舵机命令不受影响"""
 

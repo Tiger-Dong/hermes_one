@@ -319,7 +319,7 @@ class ServoVoiceController:
                     self.current_angles[i] = value
                 self.current_angle = self.current_angles[0]
                 return dict(self.current_angles)
-            elif action == 'Q':
+            elif action in ('Q', 'E'):
                 return dict(self.current_angles)
             return None
 
@@ -594,16 +594,20 @@ class ServoVoiceController:
                         self._speak("执行失败")
                 elif cmd_str == 'E':
                     # V3: 查询所有设备 — 舵机 + 步进
-                    angles = self._send_batch_command('Q')
+                    angles = self._send_batch_command('E')
                     if angles is not None:
                         parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
-                        # 步进状态
                         for i in range(2):
                             parts.append(f'步进{i}:{self.stepper_angles[i]}度')
                         self._speak(f"{msg}：{'，'.join(parts)}")
                     else:
                         self._speak("执行失败")
                 elif cmd_str == 'F':
+                    if not self.test_mode and self.serial_conn and self.serial_conn.is_open:
+                        try:
+                            self.serial_conn.write(b'F\n')
+                        except Exception:
+                            pass
                     for i in range(2):
                         self.stepper_running[i] = False
                     self._speak(msg)
