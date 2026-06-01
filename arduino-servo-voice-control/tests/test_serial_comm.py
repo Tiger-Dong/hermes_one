@@ -22,6 +22,9 @@ class MockController(ServoVoiceController):
         self.test_mode = test_mode
         self.current_angle = 90
         self.current_angles = {0: 90, 1: 90}
+        self.stepper_angles = {0: 0, 1: 0}
+        self.stepper_speeds = {0: 5, 1: 5}
+        self.stepper_running = {0: False, 1: False}
         self.running = True
         self.serial_conn = None
         self.whisper_model = None
@@ -152,6 +155,89 @@ class TestSendBatchCommand(unittest.TestCase):
         self.ctrl.current_angles = {0: 10, 1: 45}
         result = self.ctrl._send_batch_command("Q")
         self.assertEqual(result, {0: 10, 1: 45})
+
+
+class TestSendStepperCommand(unittest.TestCase):
+    """测试 _send_command 步进命令 — V3"""
+
+    def setUp(self):
+        self.ctrl = MockController(test_mode=True)
+
+    def test_stepper_absolute(self):
+        """T: 绝对角度"""
+        result = self.ctrl._send_command("T,0,90,5")
+        self.assertEqual(result, 90)
+        self.assertEqual(self.ctrl.stepper_angles[0], 90)
+
+    def test_stepper_relative_cw(self):
+        """U: 顺时针相对"""
+        result = self.ctrl._send_command("U,0,30,5")
+        self.assertEqual(result, 30)
+        self.assertEqual(self.ctrl.stepper_angles[0], 30)
+
+    def test_stepper_relative_ccw(self):
+        """V: 逆时针相对"""
+        self.ctrl.stepper_angles[0] = 30
+        result = self.ctrl._send_command("V,0,20,5")
+        self.assertEqual(result, 10)
+        self.assertEqual(self.ctrl.stepper_angles[0], 10)
+
+    def test_stepper_home(self):
+        """W: 归零"""
+        self.ctrl.stepper_angles[0] = 180
+        result = self.ctrl._send_command("W,0,0")
+        self.assertEqual(result, 0)
+
+    def test_stepper_continuous(self):
+        """X: 连续旋转"""
+        result = self.ctrl._send_command("X,0,1,8")
+        self.assertEqual(result, 0)
+        self.assertTrue(self.ctrl.stepper_running[0])
+        self.assertEqual(self.ctrl.stepper_speeds[0], 8)
+
+    def test_stepper_set_speed(self):
+        """C: 设置速度"""
+        result = self.ctrl._send_command("C,0,2")
+        self.assertEqual(self.ctrl.stepper_speeds[0], 2)
+
+    def test_stepper_stop(self):
+        """Z: 停止"""
+        self.ctrl.stepper_running[0] = True
+        result = self.ctrl._send_command("Z,0")
+        self.assertFalse(self.ctrl.stepper_running[0])
+
+    def test_stepper_wrap_360(self):
+        """步进角度 0~360 循环"""
+        self.ctrl.stepper_angles[0] = 350
+        result = self.ctrl._send_command("U,0,30,5")
+        self.assertEqual(result, 20)  # 350+30=380 → 20
+
+
+class TestParseStepperResponse(unittest.TestCase):
+    """测试 _parse_response 步进响应 — V3"""
+
+    def setUp(self):
+        self.ctrl = MockController(test_mode=True)
+
+    def test_oks_response(self):
+        """OKS 步进成功响应"""
+        result = self.ctrl._parse_response("OKS,0,90")
+        self.assertEqual(result, 90)
+
+    def test_all_with_stepper(self):
+        """ALL 响应含 S0/S1 步进状态"""
+        result = self.ctrl._parse_response("ALL,0:10,1:45,S0:180,S1:90")
+        self.assertIsNone(result)
+        self.assertEqual(self.ctrl.current_angles[0], 10)
+        self.assertEqual(self.ctrl.current_angles[1], 45)
+        self.assertEqual(self.ctrl.stepper_angles[0], 180)
+        self.assertEqual(self.ctrl.stepper_angles[1], 90)
+
+    def test_all_stepper_only(self):
+        """ALL 响应只含步进 (无舵机数据)"""
+        self.ctrl._parse_response("ALL,S0:0,S1:270")
+        self.assertEqual(self.ctrl.stepper_angles[0], 0)
+        self.assertEqual(self.ctrl.stepper_angles[1], 270)
 
 
 class TestSerialCommandBuild(unittest.TestCase):

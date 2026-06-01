@@ -199,18 +199,38 @@ class ServoVoiceController:
         """发送串口命令，返回新角度或 None
 
         Args:
-            cmd: V2 三段式串口命令字符串 (如 'R,0,30')
-            servo_id: 舵机 ID，用于解析响应
+            cmd: V2/V3 串口命令字符串 (如 'R,0,30' 或 'T,0,90,5')
+            servo_id: 设备 ID，用于解析响应 (作为后备使用)
         """
         serial_cmd = cmd
 
         if self.test_mode:
-            # 模拟执行 — 仅解析 V2 格式
             parts = cmd.split(',')
             action = parts[0]
             actual_id = int(parts[1]) if len(parts) >= 2 else servo_id
             value = int(parts[2]) if len(parts) >= 3 else 0
+            speed = int(parts[3]) if len(parts) >= 4 else 5
 
+            # ── 步进命令 (V3) ──
+            if action in ('T', 'U', 'V', 'W', 'X', 'C', 'Z'):
+                if action == 'T':
+                    self.stepper_angles[actual_id] = value % 360
+                elif action == 'U':
+                    self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] + value) % 360
+                elif action == 'V':
+                    self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] - value) % 360
+                elif action == 'W':
+                    self.stepper_angles[actual_id] = 0
+                elif action == 'X':
+                    self.stepper_running[actual_id] = (value != 0)
+                    self.stepper_speeds[actual_id] = speed
+                elif action == 'C':
+                    self.stepper_speeds[actual_id] = value
+                elif action == 'Z':
+                    self.stepper_running[actual_id] = False
+                return self.stepper_angles[actual_id]
+
+            # ── 舵机命令 (V2) ──
             if action == 'R':
                 self.current_angles[actual_id] -= value
             elif action == 'L':
@@ -222,7 +242,6 @@ class ServoVoiceController:
             # S 命令: 查询状态，不修改角度
 
             self.current_angles[actual_id] = max(0, min(180, self.current_angles[actual_id]))
-            # 同步 current_angle (向后兼容)
             if actual_id == 0:
                 self.current_angle = self.current_angles[0]
             return self.current_angles[actual_id]
@@ -242,26 +261,29 @@ class ServoVoiceController:
             return None
 
     def _parse_response(self, resp: str, servo_id: int = 0) -> Optional[int]:
-        """解析 Arduino 响应 — V2-only
+        """解析 Arduino 响应 — V2 + V3
 
         支持:
         - V2:  OK,ID,angle  → 返回 angle
+        - V3:  OKS,ID,angle → 返回 angle (步进)
         - ERR: ERR,code     → 返回当前角度
         - ALL: ALL,0:a,1:b  → 更新所有角度，返回 None
         """
         if resp.startswith("ALL,"):
-            # 批量状态响应: ALL,0:angle,1:angle,...
             self._parse_all_response(resp)
+            return None
+        if resp.startswith("OKS,"):
+            parts = resp.split(",")
+            if len(parts) == 3:
+                return int(parts[2])
+            print(f"⚠️ 非预期步进响应: '{resp}'")
             return None
         if resp.startswith("OK,"):
             parts = resp.split(",")
             if len(parts) == 3:
-                # V2 格式: OK,ID,angle
-                angle = int(parts[2])
-            else:
-                print(f"⚠️ 非预期响应: '{resp}'")
-                return self.current_angles.get(servo_id, self.current_angle)
-            return angle
+                return int(parts[2])
+            print(f"⚠️ 非预期响应: '{resp}'")
+            return self.current_angles.get(servo_id, self.current_angle)
         elif resp.startswith("ERR,"):
             print(f"❌ 错误码: {resp}")
             return self.current_angles.get(servo_id, self.current_angle)
@@ -270,12 +292,19 @@ class ServoVoiceController:
             return self.current_angles.get(servo_id, self.current_angle)
 
     def _parse_all_response(self, resp: str):
-        """解析 ALL,0:angle,1:angle,... 批量状态"""
+        """解析 ALL,0:angle,1:angle,S0:sa,S1:sb 批量状态
+        V3 扩展: 包含 S0/S1 步进状态
+        """
         data = resp[4:]  # 去掉 'ALL,'
         for pair in data.split(","):
-            if ':' in pair:
-                idx, angle = pair.split(":")
-                idx = int(idx)
+            if ':' not in pair:
+                continue
+            key, angle = pair.split(":")
+            if key.startswith('S'):
+                idx = int(key[1:])
+                self.stepper_angles[idx] = int(angle)
+            else:
+                idx = int(key)
                 self.current_angles[idx] = int(angle)
                 if idx == 0:
                     self.current_angle = int(angle)
