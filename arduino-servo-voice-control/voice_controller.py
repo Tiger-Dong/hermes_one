@@ -56,6 +56,9 @@ class ServoVoiceController:
         self.test_mode = test_mode
         self.current_angle = 90
         self.current_angles = {0: 90, 1: 90}  # 2 个舵机
+        self.stepper_angles = {0: 0, 1: 0}     # 2 个步进电机角度
+        self.stepper_speeds = {0: 5, 1: 5}     # 步进速度
+        self.stepper_running = {0: False, 1: False}  # 连续旋转状态
         self.running = True
         self.serial_conn: Optional[serial.Serial] = None
         self.whisper_model = None
@@ -304,7 +307,44 @@ class ServoVoiceController:
             self.serial_conn = None
             return None
 
-    # ─── 指令解析 ───
+    # ─── 设备类型识别 — V3 步进 — ───
+
+    def _extract_device_type(self, text: str) -> str:
+        """识别设备类型: stepper / servo"""
+        if '步进' in text:
+            return 'stepper'
+        if '舵机' in text:
+            return 'servo'
+        return 'servo'  # 默认
+
+    def _extract_speed(self, text: str) -> Optional[int]:
+        """从文本中提取速度: 慢=2, 中=5, 快=8, 未提及=None"""
+        if '慢速' in text or text.endswith('慢'):
+            return 2
+        if '中速' in text or text.endswith('中'):
+            return 5
+        if '快速' in text or text.endswith('快'):
+            return 8
+        return None
+
+    def _extract_stepper_id(self, text: str) -> int:
+        """提取步进编号: 一/1→0, 二/2→1, 默认 0"""
+        cn_map = {'一': 0, '二': 1}
+        m = re.search(r'(一|二)号步进', text)
+        if m:
+            return cn_map[m.group(1)]
+        m = re.search(r'步进(一|二)号', text)
+        if m:
+            return cn_map[m.group(1)]
+        m = re.search(r'步进([1-2])', text)
+        if m:
+            return int(m.group(1)) - 1
+        m = re.search(r'([1-2])号步进', text)
+        if m:
+            return int(m.group(1)) - 1
+        return 0
+
+    # ─── 指令解析 — 舵机 — ───
 
     def _extract_servo_id(self, text: str) -> Optional[int]:
         """从文本中提取舵机编号
@@ -367,60 +407,111 @@ class ServoVoiceController:
         return str(servo_id)
 
     def _parse_command(self, text: str) -> Optional[tuple]:
-        """解析语音/文本指令，返回 (串口命令, 中文描述, 舵机ID)
+        """解析语音/文本指令，返回 (cmd, desc, device_id, device_type, speed)
 
-        舵机ID: -1 表示批量操作, 0 表示默认舵机, 1 表示指定舵机
-        单舵机命令统一输出 V2 三段式: action,id,value
+        device_id: -1 表示批量, 0/1 表示单机
+        device_type: 'servo' | 'stepper' | 'batch'
+        speed: int | None (步进速度，舵机始终为 None)
         """
         text = re.sub(r'[，。？！、；：''"" ]+', ' ', text.lower().strip())
         text = re.sub(r'\s+', ' ', text)
         print(f"   [解析] '{text}'")
 
-        # ── 批量指令 ──
+        # ── 批量指令 (最高优先级) ──
         if any(kw in text for kw in ['全部归零', '所有归零', '全部回零', '所有回零']):
-            return ('D,0', '所有舵机归零', -1)
+            return ('D,0', '所有设备已归零', -1, 'batch', None)
         if any(kw in text for kw in ['全部归位', '所有归位', '全部复位', '所有复位']):
-            return ('D,90', '所有舵机归位', -1)
-        if any(kw in text for kw in ['汇报状态', '舵机状态', '所有状态', '全部状态', '状态']):
-            return ('Q', '查询所有舵机状态', -1)
+            return ('D,90', '所有设备归位', -1, 'batch', None)
+        if any(kw in text for kw in ['汇报状态', '所有状态', '全部状态']):
+            return ('E', '查询所有设备状态', -1, 'batch', None)
+        if '所有停止' in text:
+            return ('F', '所有步进已停止', -1, 'batch', None)
+        if '舵机状态' in text or text == '状态':
+            return ('Q', '查询舵机状态', -1, 'batch', None)
 
-        # ── 提取舵机编号 ──
+        # ── 确定设备类型 ──
+        device_type = self._extract_device_type(text)
+
+        # ── 步进指令 ──
+        if device_type == 'stepper':
+            sid = self._extract_stepper_id(text)
+            speed = self._extract_speed(text) or 5
+            cn = self._servo_id_to_cn(sid)
+            has_explicit_id = bool(re.search(r'[1一][号度]|[2二][号度]', text))
+            prefix = f'{cn}号步进' if sid > 0 or has_explicit_id else '步进'
+            spd_name = {2: '慢速', 5: '中速', 8: '快速'}.get(speed, '')
+
+            if any(kw in text for kw in ['归零', '回零', '复位', '重置']):
+                return (f'W,{sid},0', f'{prefix}已归零', sid, 'stepper', None)
+
+            if '停止' in text:
+                return (f'Z,{sid}', f'{prefix}已停止', sid, 'stepper', None)
+
+            if '正转' in text:
+                desc = f'{prefix}快速正转' if speed == 8 else f'{prefix}开始正转'
+                return (f'X,{sid},1,{speed}', desc, sid, 'stepper', speed)
+
+            if '反转' in text:
+                desc = f'{prefix}快速反转' if speed == 8 else f'{prefix}开始反转'
+                return (f'X,{sid},2,{speed}', desc, sid, 'stepper', speed)
+
+            # 单独设速: 文本以速度词结尾 且 不含角度动作词
+            has_angle_kw = any(kw in text for kw in ['转到', '调到', '设置', '定位', '顺时针', '向右', '逆时针', '向左'])
+            if not has_angle_kw and (text.endswith(('慢', '中', '快')) or text.endswith(('慢速', '中速', '快速'))):
+                return (f'C,{sid},{speed}', f'{prefix}速度已设为{spd_name}', sid, 'stepper', speed)
+
+            # 角度指令
+            cleaned = re.sub(r'步进[1-2一二]|步进', '', text)
+            cleaned = re.sub(r'[1-2一二]号步进|[1-2一二]号', '', cleaned)
+            numbers = re.findall(r'\d+', cleaned)
+            angle = int(numbers[0]) if numbers else 0
+
+            if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
+                desc = f'{prefix}顺时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
+                return (f'U,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
+            if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
+                desc = f'{prefix}逆时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
+                return (f'V,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
+            if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
+                desc = f'{prefix}已转到 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
+                return (f'T,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
+
+            return None
+
+        # ── 舵机指令 ──
         servo_id = self._extract_servo_id(text)
         if servo_id is None:
             servo_id = 0
 
-        # ── 特殊指令 ──
         if any(kw in text for kw in ['归零', '回零', '复位', '重置']):
-            return (f'H,{servo_id},0', f'{self._servo_id_to_cn(servo_id)}号舵机归零' if servo_id > 0 else '归零', servo_id)
+            desc = f'{self._servo_id_to_cn(servo_id)}号舵机归零' if servo_id > 0 else '归零'
+            return (f'H,{servo_id},0', desc, servo_id, 'servo', None)
 
         if any(kw in text for kw in ['中间', '中间位置']):
-            return (f'A,{servo_id},90', f'{self._servo_id_to_cn(servo_id)}号舵机转到 90 度' if servo_id > 0 else '转到 90 度', servo_id)
+            desc = f'{self._servo_id_to_cn(servo_id)}号舵机转到 90 度' if servo_id > 0 else '转到 90 度'
+            return (f'A,{servo_id},90', desc, servo_id, 'servo', None)
 
-        # ── 方向 + 角度指令 ──
         angle = self._extract_angle(text, servo_id)
         servo_mentioned = self._is_servo_mentioned(text)
 
         if servo_mentioned or servo_id > 0:
-            # 指定舵机 → V2 格式
             servo_name = f'{self._servo_id_to_cn(servo_id)}号舵机' if servo_id > 0 else '一号舵机'
             if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-                return (f'R,{servo_id},{angle}', f'{servo_name}顺时针转动 {angle} 度', servo_id)
+                return (f'R,{servo_id},{angle}', f'{servo_name}顺时针转动 {angle} 度', servo_id, 'servo', None)
             if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-                return (f'L,{servo_id},{angle}', f'{servo_name}逆时针转动 {angle} 度', servo_id)
+                return (f'L,{servo_id},{angle}', f'{servo_name}逆时针转动 {angle} 度', servo_id, 'servo', None)
             if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-                return (f'A,{servo_id},{angle}', f'{servo_name}转到 {angle} 度', servo_id)
+                return (f'A,{servo_id},{angle}', f'{servo_name}转到 {angle} 度', servo_id, 'servo', None)
         else:
-            # 未指定舵机 → 仍统一输出 V2 三段式
             if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-                return (f'R,0,{angle}', f'顺时针转动 {angle} 度', 0)
+                return (f'R,0,{angle}', f'顺时针转动 {angle} 度', 0, 'servo', None)
             if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-                return (f'L,0,{angle}', f'逆时针转动 {angle} 度', 0)
+                return (f'L,0,{angle}', f'逆时针转动 {angle} 度', 0, 'servo', None)
             if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-                return (f'A,0,{angle}', f'转到 {angle} 度', 0)
-            # 纯数字短文本
+                return (f'A,0,{angle}', f'转到 {angle} 度', 0, 'servo', None)
             numbers = re.findall(r'\d+', text)
             if numbers and len(text.replace(' ', '')) <= 5:
-                return (f'A,0,{angle}', f'转到 {angle} 度', 0)
+                return (f'A,0,{angle}', f'转到 {angle} 度', 0, 'servo', None)
 
         return None
 
@@ -457,32 +548,53 @@ class ServoVoiceController:
         print(f"📝 识别结果: {text}")
         cmd = self._parse_command(text)
         if cmd:
-            cmd_str, msg, servo_id = cmd
-            print(f"🔧 执行: {cmd_str} (舵机={servo_id})")
+            cmd_str, msg, device_id, device_type, speed = cmd
+            print(f"🔧 执行: {cmd_str} (设备={device_id}, 类型={device_type})")
 
-            if servo_id == -1:
-                # 批量指令
-                angles = self._send_batch_command(cmd_str)
-                if angles:
-                    # 构建批量播报文案（只播报2个舵机）
-                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
-                    if 'D' in cmd_str.split(',')[0]:
+            if device_type == 'batch':
+                # 批量指令 — V3 扩展为所有设备
+                if cmd_str.startswith('D'):
+                    angles = self._send_batch_command(cmd_str)
+                    if angles:
                         self._speak(msg)
                     else:
+                        self._speak("执行失败")
+                elif cmd_str == 'E':
+                    # V3: 查询所有设备 — 暂时保留现有逻辑
+                    angles = self._send_batch_command('Q')
+                    if angles:
+                        parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
                         self._speak(f"{msg}：{'，'.join(parts)}")
+                    else:
+                        self._speak("执行失败")
+                elif cmd_str == 'F':
+                    self._speak(msg)
                 else:
-                    self._speak("执行失败")
-            else:
+                    angles = self._send_batch_command(cmd_str)
+                    if angles:
+                        parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
+                        if 'D' in cmd_str.split(',')[0]:
+                            self._speak(msg)
+                        else:
+                            self._speak(f"{msg}：{'，'.join(parts)}")
+                    else:
+                        self._speak("执行失败")
+
+            elif device_type == 'servo':
                 # 单舵机指令 — 先检查越界
-                self._warn_if_angle_clamped(cmd_str, servo_id)
-                new_angle = self._send_command(cmd_str, servo_id)
+                self._warn_if_angle_clamped(cmd_str, device_id)
+                new_angle = self._send_command(cmd_str, device_id)
                 if new_angle is not None:
-                    self.current_angles[servo_id] = new_angle
-                    if servo_id == 0:
+                    self.current_angles[device_id] = new_angle
+                    if device_id == 0:
                         self.current_angle = new_angle
                     self._speak(f"{msg}，当前角度 {new_angle} 度")
                 else:
                     self._speak("执行失败")
+
+            elif device_type == 'stepper':
+                # V3: 步进指令 — 暂时 TTS 提示待实现
+                self._speak(f"步进指令: {msg}，待硬件支持")
         else:
             self._speak(f"听到：{text}，但无法理解")
 

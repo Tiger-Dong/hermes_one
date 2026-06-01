@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-T3-03 测试: Python 指令解析改造
-测试 _parse_command, _extract_servo_id, _servo_id_to_cn
+V3 指令解析测试 — _parse_command 返回 5 元组 (cmd, desc, device_id, device_type, speed)
 """
 
 import unittest
@@ -20,6 +19,9 @@ class MockController(ServoVoiceController):
         self.test_mode = test_mode
         self.current_angle = 90
         self.current_angles = {0: 90, 1: 90}
+        self.stepper_angles = {0: 0, 1: 0}
+        self.stepper_speeds = {0: 5, 1: 5}
+        self.stepper_running = {0: False, 1: False}
         self.running = True
         self.serial_conn = None
         self.whisper_model = None
@@ -89,7 +91,7 @@ class TestServoIdToCn(unittest.TestCase):
 
 
 class TestParseCommand(unittest.TestCase):
-    """测试 _parse_command — 默认指令统一输出 V2 三段式"""
+    """测试 _parse_command — 默认指令统一输出 V2 三段式 + 5 元组"""
 
     def setUp(self):
         self.ctrl = MockController()
@@ -97,47 +99,47 @@ class TestParseCommand(unittest.TestCase):
     def test_relative_cw(self):
         """顺时针"""
         result = self.ctrl._parse_command("顺时针转30度")
-        self.assertEqual(result, ('R,0,30', '顺时针转动 30 度', 0))
+        self.assertEqual(result, ('R,0,30', '顺时针转动 30 度', 0, 'servo', None))
 
     def test_relative_ccw(self):
         """逆时针"""
         result = self.ctrl._parse_command("逆时针转45度")
-        self.assertEqual(result, ('L,0,45', '逆时针转动 45 度', 0))
+        self.assertEqual(result, ('L,0,45', '逆时针转动 45 度', 0, 'servo', None))
 
     def test_absolute(self):
         """转到"""
         result = self.ctrl._parse_command("转到90度")
-        self.assertEqual(result, ('A,0,90', '转到 90 度', 0))
+        self.assertEqual(result, ('A,0,90', '转到 90 度', 0, 'servo', None))
 
     def test_home(self):
         """归零"""
         result = self.ctrl._parse_command("归零")
-        self.assertEqual(result, ('H,0,0', '归零', 0))
+        self.assertEqual(result, ('H,0,0', '归零', 0, 'servo', None))
 
     def test_home_variants(self):
         """回零/复位/重置"""
-        self.assertEqual(self.ctrl._parse_command("回零"), ('H,0,0', '归零', 0))
-        self.assertEqual(self.ctrl._parse_command("复位"), ('H,0,0', '归零', 0))
+        self.assertEqual(self.ctrl._parse_command("回零"), ('H,0,0', '归零', 0, 'servo', None))
+        self.assertEqual(self.ctrl._parse_command("复位"), ('H,0,0', '归零', 0, 'servo', None))
 
     def test_middle(self):
         """转到中间"""
         result = self.ctrl._parse_command("转到中间")
-        self.assertEqual(result, ('A,0,90', '转到 90 度', 0))
+        self.assertEqual(result, ('A,0,90', '转到 90 度', 0, 'servo', None))
 
     def test_right(self):
         """向右 = 顺时针"""
         result = self.ctrl._parse_command("向右转30度")
-        self.assertEqual(result, ('R,0,30', '顺时针转动 30 度', 0))
+        self.assertEqual(result, ('R,0,30', '顺时针转动 30 度', 0, 'servo', None))
 
     def test_left(self):
         """向左 = 逆时针"""
         result = self.ctrl._parse_command("向左转30度")
-        self.assertEqual(result, ('L,0,30', '逆时针转动 30 度', 0))
+        self.assertEqual(result, ('L,0,30', '逆时针转动 30 度', 0, 'servo', None))
 
     def test_short_number(self):
         """纯数字 (短文本)"""
         result = self.ctrl._parse_command("90")
-        self.assertEqual(result, ('A,0,90', '转到 90 度', 0))
+        self.assertEqual(result, ('A,0,90', '转到 90 度', 0, 'servo', None))
 
     def test_traditional_chinese_note(self):
         """注: _parse_command 不处理繁简转换，由上层 t2s.convert() 处理"""
@@ -153,34 +155,32 @@ class TestParseCommandMultiServo(unittest.TestCase):
     def test_servo_1_cw(self):
         """舵机一号顺时针"""
         result = self.ctrl._parse_command("舵机一号顺时针转30度")
-        self.assertEqual(result, ('R,0,30', '一号舵机顺时针转动 30 度', 0))
+        self.assertEqual(result, ('R,0,30', '一号舵机顺时针转动 30 度', 0, 'servo', None))
 
     def test_servo_2_absolute(self):
         """舵机二号转到"""
         result = self.ctrl._parse_command("舵机2转到90度")
-        self.assertEqual(result, ('A,1,90', '二号舵机转到 90 度', 1))
+        self.assertEqual(result, ('A,1,90', '二号舵机转到 90 度', 1, 'servo', None))
 
     def test_servo_2_middle(self):
         """舵机二号转到中间"""
         result = self.ctrl._parse_command("舵机二号转到中间")
-        self.assertEqual(result, ('A,1,90', '二号舵机转到 90 度', 1))
+        self.assertEqual(result, ('A,1,90', '二号舵机转到 90 度', 1, 'servo', None))
 
     def test_servo_with_right(self):
         """舵机二号向右"""
         result = self.ctrl._parse_command("舵机2向右30度")
-        self.assertEqual(result, ('R,1,30', '二号舵机顺时针转动 30 度', 1))
+        self.assertEqual(result, ('R,1,30', '二号舵机顺时针转动 30 度', 1, 'servo', None))
 
     def test_servo_1_large_angle(self):
         """1号向右150度 — 编号数字不应误取为角度"""
         result = self.ctrl._parse_command("1号向右150度")
-        self.assertEqual(result, ('R,0,150', '一号舵机顺时针转动 150 度', 0))
+        self.assertEqual(result, ('R,0,150', '一号舵机顺时针转动 150 度', 0, 'servo', None))
 
     def test_servo_3_not_recognized(self):
         """舵机三号不再是有效 ID"""
         result = self.ctrl._parse_command("舵机三号归零")
-        # 提取不到 ID，默认 servo_id=0，但文本中有"归零"关键词
-        # 由于提取不到 ID，但有"归零"，所以归零默认舵机
-        self.assertEqual(result, ('H,0,0', '归零', 0))
+        self.assertEqual(result, ('H,0,0', '归零', 0, 'servo', None))
 
 
 class TestParseCommandBatch(unittest.TestCase):
@@ -192,27 +192,33 @@ class TestParseCommandBatch(unittest.TestCase):
     def test_batch_home(self):
         """全部归零"""
         result = self.ctrl._parse_command("全部归零")
-        self.assertEqual(result, ('D,0', '所有舵机归零', -1))
+        self.assertEqual(result, ('D,0', '所有设备已归零', -1, 'batch', None))
 
     def test_batch_home_variants(self):
         """所有归零/回零"""
-        self.assertEqual(self.ctrl._parse_command("所有归零"), ('D,0', '所有舵机归零', -1))
-        self.assertEqual(self.ctrl._parse_command("全部回零"), ('D,0', '所有舵机归零', -1))
+        self.assertEqual(self.ctrl._parse_command("所有归零"), ('D,0', '所有设备已归零', -1, 'batch', None))
+        self.assertEqual(self.ctrl._parse_command("全部回零"), ('D,0', '所有设备已归零', -1, 'batch', None))
 
     def test_batch_to_angle(self):
         """全部归位"""
         result = self.ctrl._parse_command("全部归位")
-        self.assertEqual(result, ('D,90', '所有舵机归位', -1))
+        self.assertEqual(result, ('D,90', '所有设备归位', -1, 'batch', None))
 
     def test_query_all(self):
-        """汇报状态"""
+        """汇报状态 → E (V3 查询所有设备)"""
         result = self.ctrl._parse_command("汇报状态")
-        self.assertEqual(result, ('Q', '查询所有舵机状态', -1))
+        self.assertEqual(result, ('E', '查询所有设备状态', -1, 'batch', None))
 
     def test_query_all_variants(self):
-        """舵机状态/所有状态"""
-        self.assertEqual(self.ctrl._parse_command("舵机状态"), ('Q', '查询所有舵机状态', -1))
-        self.assertEqual(self.ctrl._parse_command("所有状态"), ('Q', '查询所有舵机状态', -1))
+        """所有状态 → E, 舵机状态/状态 → Q"""
+        self.assertEqual(self.ctrl._parse_command("所有状态"), ('E', '查询所有设备状态', -1, 'batch', None))
+        self.assertEqual(self.ctrl._parse_command("舵机状态"), ('Q', '查询舵机状态', -1, 'batch', None))
+        self.assertEqual(self.ctrl._parse_command("状态"), ('Q', '查询舵机状态', -1, 'batch', None))
+
+    def test_stop_all(self):
+        """所有停止 → F"""
+        result = self.ctrl._parse_command("所有停止")
+        self.assertEqual(result, ('F', '所有步进已停止', -1, 'batch', None))
 
 
 class TestParseCommandStatusQuery(unittest.TestCase):
@@ -223,11 +229,8 @@ class TestParseCommandStatusQuery(unittest.TestCase):
 
     def test_status_query_servo_0(self):
         """S 查询默认舵机"""
-        # 通过特殊指令触发 S 命令
         result = self.ctrl._parse_command("查询一号状态")
-        # 这个指令可能被解析为其他，或 None
-        # 此测试主要验证 S 命令格式统一为 S,<id>,0
-        pass
+        self.assertIsNone(result)
 
 
 if __name__ == '__main__':

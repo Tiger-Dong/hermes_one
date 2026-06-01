@@ -20,6 +20,9 @@ class MockController(ServoVoiceController):
         self.test_mode = test_mode
         self.current_angle = 90
         self.current_angles = {0: 90, 1: 90}
+        self.stepper_angles = {0: 0, 1: 0}
+        self.stepper_speeds = {0: 5, 1: 5}
+        self.stepper_running = {0: False, 1: False}
         self.running = True
         self.serial_conn = None
         self.whisper_model = None
@@ -136,14 +139,14 @@ class TestProcessInputBatch(unittest.TestCase):
         self.ctrl._process_input("全部归零")
         self.assertEqual(self.ctrl.current_angles[0], 0)
         self.assertEqual(self.ctrl.current_angles[1], 0)
-        self.assertIn("所有舵机归零", self.ctrl._speak_calls[-1])
+        self.assertIn("所有设备已归零", self.ctrl._speak_calls[-1])
 
     def test_batch_to_angle(self):
         """全部归位"""
         self.ctrl._process_input("全部归位")
         self.assertEqual(self.ctrl.current_angles[0], 90)
         self.assertEqual(self.ctrl.current_angles[1], 90)
-        self.assertIn("所有舵机归位", self.ctrl._speak_calls[-1])
+        self.assertIn("所有设备归位", self.ctrl._speak_calls[-1])
 
     def test_query_all(self):
         """汇报状态"""

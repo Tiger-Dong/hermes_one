@@ -27,7 +27,6 @@ def _make_controller():
     return ctrl
 
 
-@unittest.skip("V3 步进解析待 Task 3 实现 — 去掉本行即启用")
 class TestExtractDeviceType(unittest.TestCase):
     """设备类型识别"""
 
@@ -50,7 +49,6 @@ class TestExtractDeviceType(unittest.TestCase):
         self.assertEqual(self.ctrl._extract_device_type('顺时针30度'), 'servo')
 
 
-@unittest.skip("V3 步进解析待 Task 3 实现")
 class TestExtractSpeed(unittest.TestCase):
     """速度提取"""
 
@@ -77,7 +75,6 @@ class TestExtractSpeed(unittest.TestCase):
         self.assertIsNone(self.ctrl._extract_speed('舵机顺时针30度'))
 
 
-@unittest.skip("V3 步进解析待 Task 3 实现")
 class TestExtractStepperId(unittest.TestCase):
     """步进编号提取"""
 
@@ -103,7 +100,6 @@ class TestExtractStepperId(unittest.TestCase):
         self.assertEqual(self.ctrl._extract_stepper_id('2号步进顺时针30度'), 1)
 
 
-@unittest.skip("V3 步进解析待 Task 3 实现")
 class TestParseCommandStepper(unittest.TestCase):
     """步进指令解析 — 返回格式: (cmd, desc, device_id, device_type, speed)"""
 
@@ -187,7 +183,6 @@ class TestParseCommandStepper(unittest.TestCase):
         self.assertEqual(result, ('X,1,1,5', '二号步进开始正转', 1, 'stepper', 5))
 
 
-@unittest.skip("V3 步进解析待 Task 3 实现")
 class TestParseCommandBatchV3(unittest.TestCase):
     """批量指令 (V3 扩展)"""
 
@@ -211,7 +206,6 @@ class TestParseCommandBatchV3(unittest.TestCase):
         self.assertEqual(result, ('F', '所有步进已停止', -1, 'batch', None))
 
 
-@unittest.skip("V3 步进解析待 Task 3 实现")
 class TestServoStillWorks(unittest.TestCase):
     """舵机指令返回格式同步升级为 5 元组，但逻辑不变"""
 
