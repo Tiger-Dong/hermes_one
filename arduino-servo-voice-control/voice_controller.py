@@ -55,7 +55,7 @@ class ServoVoiceController:
     def __init__(self, test_mode: bool = False):
         self.test_mode = test_mode
         self.current_angle = 90
-        self.current_angles = {0: 90, 1: 90, 2: 90, 3: 90}  # 多舵机角度
+        self.current_angles = {0: 90, 1: 90}  # 2 个舵机
         self.running = True
         self.serial_conn: Optional[serial.Serial] = None
         self.whisper_model = None
@@ -196,36 +196,17 @@ class ServoVoiceController:
         """发送串口命令，返回新角度或 None
 
         Args:
-            cmd: 串口命令字符串 (如 'R,30' 或 'R,0,30')
-            servo_id: 舵机 ID，默认 0。用于构建 V2 格式命令和解析响应
+            cmd: V2 三段式串口命令字符串 (如 'R,0,30')
+            servo_id: 舵机 ID，用于解析响应
         """
-        # 判断是否需要追加舵机 ID
-        comma_count = cmd.count(',')
-        if comma_count == 1:
-            # V1 格式: action,value → 转为 V2: action,id,value
-            parts = cmd.split(',', 1)
-            serial_cmd = f"{parts[0]},{servo_id},{parts[1]}"
-        else:
-            # V2 格式 (已含舵机ID) 或 Q/S 等单参数命令 → 直接发送
-            serial_cmd = cmd
+        serial_cmd = cmd
 
         if self.test_mode:
-            # 模拟执行 — 直接从 cmd 解析 (不经过 serial_cmd 重建)
-            action = cmd.split(',')[0]
-
-            # 确定实际的舵机 ID 和值
-            if comma_count >= 2:
-                # V2 格式: action,id,value
-                parts = cmd.split(',')
-                actual_id = int(parts[1])
-                value = int(parts[2])
-            elif comma_count == 1:
-                # V1 格式: action,value (用传入的 servo_id)
-                actual_id = servo_id
-                value = int(cmd.split(',')[1])
-            else:
-                actual_id = servo_id
-                value = 0
+            # 模拟执行 — 仅解析 V2 格式
+            parts = cmd.split(',')
+            action = parts[0]
+            actual_id = int(parts[1]) if len(parts) >= 2 else servo_id
+            value = int(parts[2]) if len(parts) >= 3 else 0
 
             if action == 'R':
                 self.current_angles[actual_id] -= value
@@ -258,13 +239,12 @@ class ServoVoiceController:
             return None
 
     def _parse_response(self, resp: str, servo_id: int = 0) -> Optional[int]:
-        """解析 Arduino 响应
+        """解析 Arduino 响应 — V2-only
 
         支持:
         - V2:  OK,ID,angle  → 返回 angle
-        - V1:  OK,angle     → 返回 angle
         - ERR: ERR,code     → 返回当前角度
-        - ALL: ALL,0:a,1:b,2:c,3:d → 更新所有角度，返回 None
+        - ALL: ALL,0:a,1:b  → 更新所有角度，返回 None
         """
         if resp.startswith("ALL,"):
             # 批量状态响应: ALL,0:angle,1:angle,...
@@ -275,9 +255,6 @@ class ServoVoiceController:
             if len(parts) == 3:
                 # V2 格式: OK,ID,angle
                 angle = int(parts[2])
-            elif len(parts) == 2:
-                # V1 格式: OK,angle
-                angle = int(parts[1])
             else:
                 print(f"⚠️ 非预期响应: '{resp}'")
                 return self.current_angles.get(servo_id, self.current_angle)
@@ -306,12 +283,9 @@ class ServoVoiceController:
             action = cmd.split(',')[0]
             if action == 'D':
                 value = int(cmd.split(',')[1]) if ',' in cmd else 0
-                for i in range(4):
+                for i in range(2):
                     self.current_angles[i] = value
-                if self.current_angles[0] == 0:
-                    self.current_angle = 0
-                else:
-                    self.current_angle = self.current_angles[0]
+                self.current_angle = self.current_angles[0]
                 return dict(self.current_angles)
             elif action == 'Q':
                 return dict(self.current_angles)
@@ -336,31 +310,31 @@ class ServoVoiceController:
         """从文本中提取舵机编号
 
         识别模式 (优先级从高到低):
-        - "舵机一号/舵机二号/..." → ID 0/1/2/3
-        - "舵机一/舵机二/..." → ID 0/1/2/3
-        - "舵机1/舵机2/..." → ID 0/1/2/3 (自动 -1)
-        - "一号/二号/..." → ID 0/1/2/3
+        - "舵机一号/舵机二号" → ID 0/1
+        - "舵机一/舵机二" → ID 0/1
+        - "舵机1/舵机2" → ID 0/1 (自动 -1)
+        - "一号/二号" → ID 0/1
         - 未识别 → None (使用默认舵机 #0)
         """
-        cn_num_map = {'一': 0, '二': 1, '两': 1, '三': 2, '四': 3}
+        cn_num_map = {'一': 0, '二': 1, '两': 1}
 
         # 模式 1: "舵机X号" (X 为中文数字) — 最高优先级
-        m = re.search(r'舵机(一|二|两|三|四)号', text)
+        m = re.search(r'舵机(一|二|两)号', text)
         if m:
             return cn_num_map[m.group(1)]
 
         # 模式 2: "舵机X" (X 为中文数字，无"号")
-        m = re.search(r'舵机(一|二|两|三|四)(?!号)', text)
+        m = re.search(r'舵机(一|二|两)(?!号)', text)
         if m:
             return cn_num_map[m.group(1)]
 
-        # 模式 3: "舵机1/2/3/4"
-        m = re.search(r'舵机([1-4])', text)
+        # 模式 3: "舵机1/2"
+        m = re.search(r'舵机([1-2])', text)
         if m:
             return int(m.group(1)) - 1
 
         # 模式 4: "X号" (无前缀)
-        m = re.search(r'(一|二|两|三|四)号', text)
+        m = re.search(r'(一|二|两)号', text)
         if m:
             return cn_num_map[m.group(1)]
 
@@ -368,7 +342,7 @@ class ServoVoiceController:
 
     def _is_servo_mentioned(self, text: str) -> bool:
         """文本中是否明确提及了舵机"""
-        return bool(re.search(r'舵机|一[号度]|二[号度]|三[号度]|四[号度]', text))
+        return bool(re.search(r'舵机|一[号度]|二[号度]', text))
 
     def _extract_angle(self, text: str, servo_id: Optional[int]) -> int:
         """从文本中提取角度数字
@@ -378,15 +352,15 @@ class ServoVoiceController:
         """
         if servo_id is not None and servo_id > 0:
             # 移除舵机编号相关数字，避免误取
-            cleaned = re.sub(r'舵机[1-4]', '', text)
+            cleaned = re.sub(r'舵机[1-2]', '', text)
             numbers = re.findall(r'\d+', cleaned)
         else:
             numbers = re.findall(r'\d+', text)
         return int(numbers[0]) if numbers else 0
 
     def _servo_id_to_cn(self, servo_id: int) -> str:
-        """舵机 ID 转中文名称: 0→一, 1→二, ..."""
-        names = ['一', '二', '三', '四']
+        """舵机 ID 转中文名称: 0→一, 1→二"""
+        names = ['一', '二']
         if 0 <= servo_id < len(names):
             return names[servo_id]
         return str(servo_id)
@@ -394,7 +368,8 @@ class ServoVoiceController:
     def _parse_command(self, text: str) -> Optional[tuple]:
         """解析语音/文本指令，返回 (串口命令, 中文描述, 舵机ID)
 
-        舵机ID: -1 表示批量操作, 0 表示默认舵机, 1-3 表示指定舵机
+        舵机ID: -1 表示批量操作, 0 表示默认舵机, 1 表示指定舵机
+        单舵机命令统一输出 V2 三段式: action,id,value
         """
         text = re.sub(r'[，。？！、；：''"" ]+', ' ', text.lower().strip())
         text = re.sub(r'\s+', ' ', text)
@@ -415,16 +390,10 @@ class ServoVoiceController:
 
         # ── 特殊指令 ──
         if any(kw in text for kw in ['归零', '回零', '复位', '重置']):
-            if servo_id == 0:
-                return ('H,0', '归零', 0)
-            else:
-                return (f'H,{servo_id},0', f'{self._servo_id_to_cn(servo_id)}号舵机归零', servo_id)
+            return (f'H,{servo_id},0', f'{self._servo_id_to_cn(servo_id)}号舵机归零' if servo_id > 0 else '归零', servo_id)
 
         if any(kw in text for kw in ['中间', '中间位置']):
-            if servo_id == 0:
-                return ('A,90', '转到 90 度', 0)
-            else:
-                return (f'A,{servo_id},90', f'{self._servo_id_to_cn(servo_id)}号舵机转到 90 度', servo_id)
+            return (f'A,{servo_id},90', f'{self._servo_id_to_cn(servo_id)}号舵机转到 90 度' if servo_id > 0 else '转到 90 度', servo_id)
 
         # ── 方向 + 角度指令 ──
         angle = self._extract_angle(text, servo_id)
@@ -432,10 +401,7 @@ class ServoVoiceController:
 
         if servo_mentioned or servo_id > 0:
             # 指定舵机 → V2 格式
-            if servo_id == 0:
-                servo_name = '一号舵机'
-            else:
-                servo_name = f'{self._servo_id_to_cn(servo_id)}号舵机'
+            servo_name = f'{self._servo_id_to_cn(servo_id)}号舵机' if servo_id > 0 else '一号舵机'
             if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
                 return (f'R,{servo_id},{angle}', f'{servo_name}顺时针转动 {angle} 度', servo_id)
             if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
@@ -443,19 +409,47 @@ class ServoVoiceController:
             if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
                 return (f'A,{servo_id},{angle}', f'{servo_name}转到 {angle} 度', servo_id)
         else:
-            # 未指定舵机 → V1 格式 (向后兼容)
+            # 未指定舵机 → 仍统一输出 V2 三段式
             if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-                return (f'R,{angle}', f'顺时针转动 {angle} 度', 0)
+                return (f'R,0,{angle}', f'顺时针转动 {angle} 度', 0)
             if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-                return (f'L,{angle}', f'逆时针转动 {angle} 度', 0)
+                return (f'L,0,{angle}', f'逆时针转动 {angle} 度', 0)
             if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-                return (f'A,{angle}', f'转到 {angle} 度', 0)
+                return (f'A,0,{angle}', f'转到 {angle} 度', 0)
             # 纯数字短文本
             numbers = re.findall(r'\d+', text)
             if numbers and len(text.replace(' ', '')) <= 5:
-                return (f'A,{angle}', f'转到 {angle} 度', 0)
+                return (f'A,0,{angle}', f'转到 {angle} 度', 0)
 
         return None
+
+    def _warn_if_angle_clamped(self, cmd_str: str, servo_id: int):
+        """检查指令是否会导致角度越界，若越界则 TTS 提示"""
+        if servo_id < 0 or servo_id not in self.current_angles:
+            return
+        parts = cmd_str.split(',')
+        if len(parts) < 3:
+            return
+        action = parts[0]
+        try:
+            value = int(parts[2])
+        except ValueError:
+            return
+
+        current = self.current_angles[servo_id]
+        if action == 'R':
+            target = current - value
+        elif action == 'L':
+            target = current + value
+        elif action == 'A':
+            target = value
+        else:
+            return
+
+        if target < 0:
+            self._speak("目标角度超出范围，已限制到 0 度")
+        elif target > 180:
+            self._speak("目标角度超出范围，已限制到 180 度")
 
     def _process_input(self, text: str):
         """统一的指令处理入口（语音和文本共用）"""
@@ -469,8 +463,8 @@ class ServoVoiceController:
                 # 批量指令
                 angles = self._send_batch_command(cmd_str)
                 if angles:
-                    # 构建批量播报文案
-                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(4) if i in angles]
+                    # 构建批量播报文案（只播报2个舵机）
+                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
                     if 'D' in cmd_str.split(',')[0]:
                         self._speak(msg)
                     else:
@@ -478,7 +472,8 @@ class ServoVoiceController:
                 else:
                     self._speak("执行失败")
             else:
-                # 单舵机指令
+                # 单舵机指令 — 先检查越界
+                self._warn_if_angle_clamped(cmd_str, servo_id)
                 new_angle = self._send_command(cmd_str, servo_id)
                 if new_angle is not None:
                     self.current_angles[servo_id] = new_angle
@@ -529,7 +524,7 @@ class ServoVoiceController:
     def run(self):
         """按钮触发模式"""
         self._init_connection("Whisper 离线语音识别")
-        print("\n🎙️ 按下 Arduino 按钮开始录音，Ctrl+C 退出\n")
+        print("\n🎩 按下 Arduino 按钮开始录音，Ctrl+C 退出\n")
 
         while self.running:
             if not self._wait_for_button():
@@ -558,7 +553,7 @@ class ServoVoiceController:
     def run_continuous(self):
         """连续监听模式"""
         self._init_connection("连续监听模式")
-        print("\n🎙️ 直接说话即可控制，Ctrl+C 退出\n")
+        print("\n🎩 直接说话即可控制，Ctrl+C 退出\n")
         self._speak("连续监听模式已启动")
 
         while self.running:

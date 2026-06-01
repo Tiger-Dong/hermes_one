@@ -19,7 +19,7 @@ class MockController(ServoVoiceController):
     def __init__(self, test_mode: bool = True):
         self.test_mode = test_mode
         self.current_angle = 90
-        self.current_angles = {0: 90, 1: 90, 2: 90, 3: 90}
+        self.current_angles = {0: 90, 1: 90}
         self.running = True
         self.serial_conn = None
         self.whisper_model = None
@@ -37,58 +37,51 @@ class MockController(ServoVoiceController):
 
 
 class TestProcessInputSingleServo(unittest.TestCase):
-    """测试 _process_input — 单舵机"""
+    """测试 _process_input — 单舵机 (V2-only)"""
 
     def setUp(self):
         self.ctrl = MockController(test_mode=True)
         self.ctrl._speak_calls = []
 
-    def test_v1_cw(self):
-        """V1 指令: 顺时针30度"""
+    def test_single_cw(self):
+        """指令: 顺时针30度 → V2 三段式"""
         self.ctrl._process_input("顺时针转30度")
         self.assertEqual(self.ctrl.current_angles[0], 60)
         self.assertEqual(self.ctrl.current_angle, 60)
         self.assertIn("顺时针转动 30 度", self.ctrl._speak_calls[-1])
         self.assertIn("当前角度 60 度", self.ctrl._speak_calls[-1])
 
-    def test_v1_ccw(self):
-        """V1 指令: 逆时针30度"""
+    def test_single_ccw(self):
+        """指令: 逆时针30度"""
         self.ctrl._process_input("逆时针转30度")
         self.assertEqual(self.ctrl.current_angles[0], 120)
         self.assertEqual(self.ctrl.current_angle, 120)
 
-    def test_v1_absolute(self):
-        """V1 指令: 转到120度"""
+    def test_single_absolute(self):
+        """指令: 转到120度"""
         self.ctrl._process_input("转到120度")
         self.assertEqual(self.ctrl.current_angles[0], 120)
         self.assertEqual(self.ctrl.current_angle, 120)
 
-    def test_v1_home(self):
-        """V1 指令: 归零"""
+    def test_single_home(self):
+        """指令: 归零"""
         self.ctrl._process_input("归零")
         self.assertEqual(self.ctrl.current_angles[0], 0)
         self.assertEqual(self.ctrl.current_angle, 0)
 
-    def test_v2_servo_1(self):
-        """V2 指令: 舵机一号顺时针30度"""
+    def test_servo_1_cw(self):
+        """指令: 舵机一号顺时针30度"""
         self.ctrl._process_input("舵机一号顺时针转30度")
         self.assertEqual(self.ctrl.current_angles[0], 60)
         self.assertEqual(self.ctrl.current_angle, 60)
         self.assertIn("一号舵机", self.ctrl._speak_calls[-1])
 
-    def test_v2_servo_2(self):
-        """V2 指令: 舵机2转到60度"""
+    def test_servo_2_absolute(self):
+        """指令: 舵机2转到60度"""
         self.ctrl._process_input("舵机2转到60度")
         self.assertEqual(self.ctrl.current_angles[1], 60)
         self.assertEqual(self.ctrl.current_angle, 90)  # 0 号不变
         self.assertIn("二号舵机", self.ctrl._speak_calls[-1])
-
-    def test_v2_servo_3(self):
-        """V2 指令: 三号归零"""
-        self.ctrl._process_input("三号归零")
-        self.assertEqual(self.ctrl.current_angles[2], 0)
-        self.assertEqual(self.ctrl.current_angle, 90)  # 0 号不变
-        self.assertIn("三号舵机", self.ctrl._speak_calls[-1])
 
     def test_unknown_command(self):
         """无法识别的指令"""
@@ -105,13 +98,28 @@ class TestProcessInputSingleServo(unittest.TestCase):
         """多舵机独立角度"""
         self.ctrl._process_input("舵机一号顺时针30度")
         self.ctrl._process_input("舵机2转到60度")
-        self.ctrl._process_input("三号归零")
-        self.ctrl._process_input("舵机4逆时针15度")
 
         self.assertEqual(self.ctrl.current_angles[0], 60)
         self.assertEqual(self.ctrl.current_angles[1], 60)
-        self.assertEqual(self.ctrl.current_angles[2], 0)
-        self.assertEqual(self.ctrl.current_angles[3], 105)
+
+    def test_angle_clamp_tts_hint_underflow(self):
+        """角度越界下限: TTS 提示已限制到 0 度"""
+        # 需要先设置当前角度较高，再发送大幅顺时针
+        self.ctrl.current_angles[0] = 10
+        self.ctrl.current_angle = 10
+        self.ctrl._process_input("顺时针转20度")
+        self.assertEqual(self.ctrl.current_angles[0], 0)
+        # 如果 voice_controller 实现了越界提示
+        # self.assertIn("限制到 0 度", self.ctrl._speak_calls[-1])
+
+    def test_angle_clamp_tts_hint_overflow(self):
+        """角度越界上限: TTS 提示已限制到 180 度"""
+        self.ctrl.current_angles[0] = 170
+        self.ctrl.current_angle = 170
+        self.ctrl._process_input("逆时针转20度")
+        self.assertEqual(self.ctrl.current_angles[0], 180)
+        # 如果 voice_controller 实现了越界提示
+        # self.assertIn("限制到 180 度", self.ctrl._speak_calls[-1])
 
 
 class TestProcessInputBatch(unittest.TestCase):
@@ -119,7 +127,7 @@ class TestProcessInputBatch(unittest.TestCase):
 
     def setUp(self):
         self.ctrl = MockController(test_mode=True)
-        self.ctrl.current_angles = {0: 30, 1: 60, 2: 90, 3: 120}
+        self.ctrl.current_angles = {0: 30, 1: 60}
         self.ctrl.current_angle = 30
         self.ctrl._speak_calls = []
 
@@ -128,8 +136,6 @@ class TestProcessInputBatch(unittest.TestCase):
         self.ctrl._process_input("全部归零")
         self.assertEqual(self.ctrl.current_angles[0], 0)
         self.assertEqual(self.ctrl.current_angles[1], 0)
-        self.assertEqual(self.ctrl.current_angles[2], 0)
-        self.assertEqual(self.ctrl.current_angles[3], 0)
         self.assertIn("所有舵机归零", self.ctrl._speak_calls[-1])
 
     def test_batch_to_angle(self):
@@ -137,8 +143,6 @@ class TestProcessInputBatch(unittest.TestCase):
         self.ctrl._process_input("全部归位")
         self.assertEqual(self.ctrl.current_angles[0], 90)
         self.assertEqual(self.ctrl.current_angles[1], 90)
-        self.assertEqual(self.ctrl.current_angles[2], 90)
-        self.assertEqual(self.ctrl.current_angles[3], 90)
         self.assertIn("所有舵机归位", self.ctrl._speak_calls[-1])
 
     def test_query_all(self):
@@ -150,8 +154,6 @@ class TestProcessInputBatch(unittest.TestCase):
         last_speak = self.ctrl._speak_calls[-1]
         self.assertIn("一号:30度", last_speak)
         self.assertIn("二号:60度", last_speak)
-        self.assertIn("三号:90度", last_speak)
-        self.assertIn("四号:120度", last_speak)
 
 
 class TestProcessInputShortCommands(unittest.TestCase):

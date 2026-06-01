@@ -13,7 +13,7 @@ from typing import List, Optional
 class ArduinoProtocolMock:
     """模拟 Arduino 固件的串口协议行为（不含 Servo 硬件驱动）"""
 
-    SERVO_COUNT = 4
+    SERVO_COUNT = 2
     SERVO_MIN = 0
     SERVO_MAX = 180
     SERVO_INIT = 90
@@ -75,21 +75,17 @@ class ArduinoProtocolMock:
             return
 
         second_comma = self._find_comma(cmd, first_comma + 1)
+        if second_comma == -1:
+            self._println("ERR,02")
+            return
 
-        if second_comma != -1:
-            # V2: action,id,value
-            servo_id = int(cmd[first_comma + 1:second_comma])
-            value = int(cmd[second_comma + 1:])
-        else:
-            # V1: action,value (默认舵机 #0)
-            servo_id = 0
-            value = int(cmd[first_comma + 1:])
+        servo_id = int(cmd[first_comma + 1:second_comma])
+        value = int(cmd[second_comma + 1:])
 
-        # S 命令特殊处理: V1 格式时 value 参数即为舵机 ID
         if action == 'S':
-            if second_comma == -1:
-                servo_id = value  # S,2 中的 2 是舵机 ID
-            # 检查 ID 范围
+            if value != 0:
+                self._println("ERR,01")
+                return
             if servo_id < 0 or servo_id >= self.SERVO_COUNT:
                 self._println("ERR,03")
                 return
@@ -156,29 +152,17 @@ class TestArduinoProtocol(unittest.TestCase):
 
     # ── 基本协议格式 ──
 
-    def test_v1_format_default_to_servo_0(self):
-        """V1 格式默认控制 0 号舵机"""
-        resp = self.mock.process("R,30")
-        self.assertEqual(resp, "OK,0,60")
-        self.assertEqual(self.mock.get_angles(), [60, 90, 90, 90])
-
     def test_v2_format_explicit_servo_id(self):
         """V2 格式指定舵机 ID"""
         resp = self.mock.process("R,1,30")
         self.assertEqual(resp, "OK,1,60")
-        self.assertEqual(self.mock.get_angles(), [90, 60, 90, 90])
+        self.assertEqual(self.mock.get_angles(), [90, 60])
 
-    def test_v2_format_servo_2(self):
-        """指定 2 号舵机"""
-        resp = self.mock.process("A,2,45")
-        self.assertEqual(resp, "OK,2,45")
-        self.assertEqual(self.mock.get_angles(), [90, 90, 45, 90])
-
-    def test_v2_format_servo_3(self):
-        """指定 3 号舵机"""
-        resp = self.mock.process("L,3,20")
-        self.assertEqual(resp, "OK,3,110")
-        self.assertEqual(self.mock.get_angles(), [90, 90, 90, 110])
+    def test_v2_format_servo_0(self):
+        """指定 0 号舵机"""
+        resp = self.mock.process("A,0,45")
+        self.assertEqual(resp, "OK,0,45")
+        self.assertEqual(self.mock.get_angles(), [45, 90])
 
     # ── 相对旋转 ──
 
@@ -198,9 +182,9 @@ class TestArduinoProtocol(unittest.TestCase):
 
     def test_absolute_angle(self):
         """绝对角度 (A)"""
-        self.mock.current_angle[2] = 30
-        resp = self.mock.process("A,2,150")
-        self.assertEqual(resp, "OK,2,150")
+        self.mock.current_angle[1] = 30
+        resp = self.mock.process("A,1,150")
+        self.assertEqual(resp, "OK,1,150")
 
     # ── 归零 ──
 
@@ -209,12 +193,6 @@ class TestArduinoProtocol(unittest.TestCase):
         self.mock.current_angle[1] = 120
         resp = self.mock.process("H,1,0")
         self.assertEqual(resp, "OK,1,0")
-
-    def test_home_v1_default(self):
-        """V1 格式归零默认 0 号"""
-        self.mock.current_angle[0] = 120
-        resp = self.mock.process("H,0")
-        self.assertEqual(resp, "OK,0,0")
 
     # ── 角度范围限制 ──
 
@@ -226,43 +204,43 @@ class TestArduinoProtocol(unittest.TestCase):
 
     def test_angle_clamp_overflow(self):
         """角度不能高于 180"""
-        self.mock.current_angle[3] = 170
-        resp = self.mock.process("L,3,50")
-        self.assertEqual(resp, "OK,3,180")
+        self.mock.current_angle[1] = 170
+        resp = self.mock.process("L,1,50")
+        self.assertEqual(resp, "OK,1,180")
 
     # ── 批量操作 ──
 
     def test_batch_home(self):
         """全部归零 (D,0)"""
-        self.mock.current_angle = [10, 45, 90, 135]
+        self.mock.current_angle = [10, 45]
         resp = self.mock.process("D,0")
-        self.assertEqual(resp, "ALL,0:0,1:0,2:0,3:0")
+        self.assertEqual(resp, "ALL,0:0,1:0")
 
     def test_batch_to_angle(self):
         """全部归位到指定角度 (D,90)"""
-        self.mock.current_angle = [0, 45, 135, 180]
+        self.mock.current_angle = [0, 45]
         resp = self.mock.process("D,90")
-        self.assertEqual(resp, "ALL,0:90,1:90,2:90,3:90")
+        self.assertEqual(resp, "ALL,0:90,1:90")
 
     # ── 状态查询 ──
 
     def test_query_single(self):
         """查询单个舵机状态 (S)"""
-        self.mock.current_angle[2] = 45
-        resp = self.mock.process("S,2")
-        self.assertEqual(resp, "OK,2,45")
-
-    def test_query_single_v1_default(self):
-        """V1 格式查询默认 0 号"""
         self.mock.current_angle[0] = 60
-        resp = self.mock.process("S,0")
+        resp = self.mock.process("S,0,0")
         self.assertEqual(resp, "OK,0,60")
+
+    def test_query_single_servo_1(self):
+        """查询 1 号舵机状态 (S,1,0)"""
+        self.mock.current_angle[1] = 45
+        resp = self.mock.process("S,1,0")
+        self.assertEqual(resp, "OK,1,45")
 
     def test_query_all(self):
         """查询所有舵机状态 (Q)"""
-        self.mock.current_angle = [10, 45, 90, 135]
+        self.mock.current_angle = [10, 45]
         resp = self.mock.process("Q")
-        self.assertEqual(resp, "ALL,0:10,1:45,2:90,3:135")
+        self.assertEqual(resp, "ALL,0:10,1:45")
 
     # ── 错误处理 ──
 
@@ -276,9 +254,14 @@ class TestArduinoProtocol(unittest.TestCase):
         resp = self.mock.process("R30")
         self.assertEqual(resp, "ERR,02")
 
+    def test_err_only_one_comma(self):
+        """只有一段逗号（V1 格式不再支持）"""
+        resp = self.mock.process("R,30")
+        self.assertEqual(resp, "ERR,02")
+
     def test_err_servo_id_out_of_range(self):
         """舵机 ID 越界"""
-        resp = self.mock.process("R,5,30")
+        resp = self.mock.process("R,2,30")
         self.assertEqual(resp, "ERR,03")
 
     def test_err_negative_servo_id(self):
@@ -291,34 +274,20 @@ class TestArduinoProtocol(unittest.TestCase):
         resp = self.mock.process("X,0,30")
         self.assertEqual(resp, "ERR,04")
 
-    # ── 向后兼容 ──
-
-    def test_v1_commands_still_work(self):
-        """V1 命令完全兼容"""
-        # 这些是 V1 的命令格式
-        self.mock.process("R,30")
-        self.assertEqual(self.mock.current_angle[0], 60)
-
-        self.mock.process("L,20")
-        self.assertEqual(self.mock.current_angle[0], 80)
-
-        self.mock.process("A,45")
-        self.assertEqual(self.mock.current_angle[0], 45)
-
-        self.mock.process("H,0")
-        self.assertEqual(self.mock.current_angle[0], 0)
+    def test_err_status_requires_three_parts(self):
+        """状态查询必须使用三段式"""
+        resp = self.mock.process("S,0")
+        self.assertEqual(resp, "ERR,02")
 
     def test_multi_servo_independent(self):
         """多舵机独立控制"""
         self.mock.process("A,0,10")
         self.mock.process("A,1,45")
-        self.mock.process("A,2,90")
-        self.mock.process("A,3,135")
-        self.assertEqual(self.mock.get_angles(), [10, 45, 90, 135])
+        self.assertEqual(self.mock.get_angles(), [10, 45])
 
         # 只改 1 号，不影响其他
         self.mock.process("R,1,10")
-        self.assertEqual(self.mock.get_angles(), [10, 35, 90, 135])
+        self.assertEqual(self.mock.get_angles(), [10, 35])
 
 
 class TestServoIdParsing(unittest.TestCase):
@@ -332,20 +301,25 @@ class TestServoIdParsing(unittest.TestCase):
         text = re.sub(r'\s+', ' ', text)
 
         # 中文数字映射
-        cn_num_map = {'一': 0, '二': 1, '两': 1, '三': 2, '四': 3}
+        cn_num_map = {'一': 0, '二': 1, '两': 1}
 
-        # 模式 1: "舵机X" (X 为中文数字)
-        m = re.search(r'舵机(一|二|两|三|四)', text)
+        # 模式 1: "舵机X号" (X 为中文数字) — 最高优先级
+        m = re.search(r'舵机(一|二|两)号', text)
         if m:
             return cn_num_map[m.group(1)]
 
-        # 模式 2: "舵机1/2/3/4" (阿拉伯数字)
-        m = re.search(r'舵机([1-4])', text)
+        # 模式 2: "舵机X" (X 为中文数字，无"号")
+        m = re.search(r'舵机(一|二|两)(?!号)', text)
+        if m:
+            return cn_num_map[m.group(1)]
+
+        # 模式 3: "舵机1/2"
+        m = re.search(r'舵机([1-2])', text)
         if m:
             return int(m.group(1)) - 1
 
-        # 模式 3: "X号" (无前缀)
-        m = re.search(r'(一|二|两|三|四)号', text)
+        # 模式 4: "X号" (无前缀)
+        m = re.search(r'(一|二|两)号', text)
         if m:
             return cn_num_map[m.group(1)]
 
@@ -355,15 +329,15 @@ class TestServoIdParsing(unittest.TestCase):
         """中文序数词"""
         self.assertEqual(self._extract_servo_id("舵机一号顺时针30度"), 0)
         self.assertEqual(self._extract_servo_id("舵机二号转到90度"), 1)
-        self.assertEqual(self._extract_servo_id("舵机三号归零"), 2)
-        self.assertEqual(self._extract_servo_id("舵机四号逆时针15度"), 3)
+        self.assertIsNone(self._extract_servo_id("舵机三号归零"))
+        self.assertIsNone(self._extract_servo_id("舵机四号逆时针15度"))
 
     def test_arabic_number(self):
         """阿拉伯数字"""
         self.assertEqual(self._extract_servo_id("舵机1顺时针30度"), 0)
         self.assertEqual(self._extract_servo_id("舵机2转到90度"), 1)
-        self.assertEqual(self._extract_servo_id("舵机3归零"), 2)
-        self.assertEqual(self._extract_servo_id("舵机4逆时针15度"), 3)
+        self.assertIsNone(self._extract_servo_id("舵机3归零"))
+        self.assertIsNone(self._extract_servo_id("舵机4逆时针15度"))
 
     def test_no_prefix(self):
         """无前缀模式"""

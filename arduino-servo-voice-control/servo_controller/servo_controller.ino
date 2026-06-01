@@ -1,29 +1,27 @@
 /*
  * 语音控制舵机 - Arduino 固件 V2
- * 硬件: Arduino Uno + SG90 舵机 (1~4个) + 按钮
+ * 硬件: Arduino Uno + SG90 舵机 (×2) + 按钮
  * 功能: 接收串口指令控制舵机，支持相对/绝对角度，支持多舵机
  * 接线:
- *   - 舵机 #0 信号线 -> D9  (PWM)
- *   - 舵机 #1 信号线 -> D10 (PWM)
- *   - 舵机 #2 信号线 -> D11 (PWM)
- *   - 舵机 #3 信号线 -> D3  (PWM)
+ *   - 舵机 #0 信号线 -> D10 (PWM)
+ *   - 舵机 #1 信号线 -> D11 (PWM)
  *   - 所有舵机电源线(红) -> 5V (多舵机建议外部电源)
  *   - 所有舵机地线(棕/黑)  -> GND (共地)
- *   - 按钮 -> D2 (一端接D2, 一端接GND, 使用内部上拉)
+ *   - 按钮 -> D12 (一端接D12, 一端接GND, 使用内部上拉)
  *   - LED 状态灯 -> D13 (板载LED)
  */
 
 #include <Servo.h>
 
 // ── 引脚定义 ──
-const int BUTTON_PIN = 2;     // 按钮引脚
+const int BUTTON_PIN = 12;    // 按钮引脚
 const int LED_PIN = 13;       // 状态 LED (板载)
 
 // ── 舵机配置 ──
-#define SERVO_COUNT 4          // 舵机数量 (1~4)
+#define SERVO_COUNT 2          // 舵机数量
 
 // 舵机 PWM 引脚映射: [ID] = 引脚号
-const int SERVO_PINS[] = {9, 10, 11, 3};
+const int SERVO_PINS[] = {10, 11};
 
 // 舵机角度范围 (SG90)
 const int SERVO_MIN = 0;      // 最小角度
@@ -67,7 +65,7 @@ int findComma(String str, int startFrom) {
  * 将舵机 ID 转换为中文名称
  */
 String getServoName(int id) {
-  const char* names[] = {"一号", "二号", "三号", "四号"};
+  const char* names[] = {"一号", "二号"};
   if (id >= 0 && id < SERVO_COUNT) return String(names[id]);
   return String("未知");
 }
@@ -133,7 +131,7 @@ void checkButton() {
   }
 }
 
-// ── 协议 V2 命令处理 ──
+// ── 协议 V2 命令处理 — 仅接受三段式 ──
 
 void processCommand(String cmd) {
   if (cmd.length() < 1) {
@@ -161,34 +159,21 @@ void processCommand(String cmd) {
     return;
   }
 
-  // ── 解析命令格式 ──
+  // ── 解析三段式命令: action,id,value ──
   int firstComma = findComma(cmd, 1);
   if (firstComma == -1) {
     Serial.println("ERR,02");
     return;
   }
 
-  // 判断是 V1 格式 (action,value) 还是 V2 格式 (action,id,value)
   int secondComma = findComma(cmd, firstComma + 1);
-
-  int servoId;
-  int value;
-
-  if (secondComma != -1) {
-    // V2 格式: action,id,value
-    servoId = cmd.substring(firstComma + 1, secondComma).toInt();
-    value = cmd.substring(secondComma + 1).toInt();
-  } else {
-    // V1 格式: action,value
-    // S 命令特殊: value 参数实际上是舵机 ID (如 S,2 → 查询 2 号)
-    if (action == CMD_STATUS) {
-      servoId = cmd.substring(firstComma + 1).toInt();
-      value = 0;
-    } else {
-      servoId = 0;
-      value = cmd.substring(firstComma + 1).toInt();
-    }
+  if (secondComma == -1) {
+    Serial.println("ERR,02");
+    return;
   }
+
+  int servoId = cmd.substring(firstComma + 1, secondComma).toInt();
+  int value = cmd.substring(secondComma + 1).toInt();
 
   // 检查舵机 ID 范围
   if (servoId < 0 || servoId >= SERVO_COUNT) {
@@ -271,7 +256,7 @@ void sendSingleStatus(int servoId) {
 
 /**
  * 发送所有舵机状态
- * 格式: ALL,0:angle,1:angle,2:angle,3:angle
+ * 格式: ALL,0:angle,1:angle
  */
 void sendAllStatus() {
   Serial.print("ALL,");
