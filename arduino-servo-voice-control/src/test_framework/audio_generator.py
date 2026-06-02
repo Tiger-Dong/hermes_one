@@ -19,6 +19,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import wave
 from dataclasses import dataclass
@@ -167,6 +168,22 @@ class TTSAudioGenerator:
             shutil.copy2(src_path, dst_path)
             return False
 
+    def _generate_with_say(self, text: str, output_path: Path) -> bool:
+        """使用 macOS say 命令生成音频（更可靠的中文 TTS）"""
+        if sys.platform != "darwin":
+            return False
+        voice = "Ting-Ting"  # macOS 中文语音
+        cmd = [
+            "say", text,
+            "-v", voice,
+            "--data-format=LEI16@16000",
+            "-o", str(output_path),
+        ]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            return output_path.exists() and output_path.stat().st_size > 1000
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return False
     def generate_single(self, cmd: VoiceCommand, force: bool = False) -> Path:
         """生成单个测试音频
 
@@ -179,16 +196,24 @@ class TTSAudioGenerator:
         """
         dst_path = self._cached_path(cmd.text)
         if dst_path.exists() and not force:
+            # 检查现有文件是否有效（大于 1KB）
+            if dst_path.stat().st_size > 1000:
+                return dst_path
+            print(f"   ⚠️ 缓存音频无效，重新生成: {cmd.text}")
+
+        # ─── macOS: 优先使用 say 命令 ───
+        if self._generate_with_say(cmd.text, dst_path):
             return dst_path
 
+        # ─── 回退: pyttsx3 ───
         engine = self._get_engine()
         tmp_path = Path(tempfile.mktemp(suffix=".aiff"))
         try:
             engine.save_to_file(cmd.text, str(tmp_path))
             engine.runAndWait()
 
-            if not tmp_path.exists():
-                raise RuntimeError(f"TTS 未能生成音频: {cmd.text}")
+            if not tmp_path.exists() or tmp_path.stat().st_size < 1000:
+                raise RuntimeError(f"TTS 未能生成有效音频: {cmd.text}")
 
             self._convert_to_16k_mono(tmp_path, dst_path)
             return dst_path
