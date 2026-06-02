@@ -30,6 +30,8 @@ import pyttsx3
 import whisper
 import opencc
 
+from src.llm_parser import LLMCommandParser
+
 
 class ServoVoiceController:
     """语音控制舵机控制器 - Whisper 离线语音识别"""
@@ -64,6 +66,7 @@ class ServoVoiceController:
         self.whisper_model = None
         self.tts = pyttsx3.init()
         self.t2s = opencc.OpenCC('t2s')
+        self.llm_parser = LLMCommandParser()
         self._setup_tts()
         self._load_whisper_model()
 
@@ -575,75 +578,95 @@ class ServoVoiceController:
     def _process_input(self, text: str):
         """统一的指令处理入口（语音和文本共用）"""
         print(f"📝 识别结果: {text}")
+
+        # --- Phase 1: 尝试 LLM 解析 ---
+        if self.llm_parser.available:
+            try:
+                llm_results = self.llm_parser.parse(text)
+                if llm_results:
+                    print(f"🤖 LLM 解析成功，共 {len(llm_results)} 条命令")
+                    for cmd in llm_results:
+                        self._execute_parsed_command(cmd)
+                    return
+                else:
+                    print("🤖 LLM 无法解析，fallback 到正则...")
+            except Exception as e:
+                print(f"⚠️ LLM 解析异常: {e}, fallback...")
+
+        # --- Phase 2: Fallback 到现有正则解析 ---
         cmd = self._parse_command(text)
         if cmd:
-            cmd_str, msg, device_id, device_type, speed = cmd
-            print(f"🔧 执行: {cmd_str} (设备={device_id}, 类型={device_type})")
+            self._execute_parsed_command(cmd)
+        else:
+            self._speak(f"听到：{text}，但无法理解")
 
-            if device_type == 'batch':
-                # 批量指令 — V3 扩展为所有设备
-                if cmd_str.startswith('D'):
-                    angles = self._send_batch_command(cmd_str)
-                    if angles is not None:
-                        # V3: 批量归零同时清零步进状态
-                        for i in range(2):
-                            self.stepper_angles[i] = 0
-                            self.stepper_running[i] = False
-                        self._speak(msg)
-                    else:
-                        self._speak("执行失败")
-                elif cmd_str == 'E':
-                    # V3: 查询所有设备 — 舵机 + 步进
-                    angles = self._send_batch_command('E')
-                    if angles is not None:
-                        parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
-                        for i in range(2):
-                            parts.append(f'步进{i}:{self.stepper_angles[i]}度')
-                        self._speak(f"{msg}：{'，'.join(parts)}")
-                    else:
-                        self._speak("执行失败")
-                elif cmd_str == 'F':
-                    if not self.test_mode and self.serial_conn and self.serial_conn.is_open:
-                        try:
-                            self.serial_conn.write(b'F\n')
-                        except Exception:
-                            pass
+    def _execute_parsed_command(self, cmd):
+        """执行已解析的命令元组 (cmd_str, msg, device_id, device_type, speed)"""
+        cmd_str, msg, device_id, device_type, speed = cmd
+        print(f"🔧 执行: {cmd_str} (设备={device_id}, 类型={device_type})")
+
+        if device_type == 'batch':
+            # 批量指令 — V3 扩展为所有设备
+            if cmd_str.startswith('D'):
+                angles = self._send_batch_command(cmd_str)
+                if angles is not None:
+                    # V3: 批量归零同时清零步进状态
                     for i in range(2):
+                        self.stepper_angles[i] = 0
                         self.stepper_running[i] = False
                     self._speak(msg)
                 else:
-                    angles = self._send_batch_command(cmd_str)
-                    if angles is not None:
-                        parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
-                        if 'D' in cmd_str.split(',')[0]:
-                            self._speak(msg)
-                        else:
-                            self._speak(f"{msg}：{'，'.join(parts)}")
+                    self._speak("执行失败")
+            elif cmd_str == 'E':
+                # V3: 查询所有设备 — 舵机 + 步进
+                angles = self._send_batch_command('E')
+                if angles is not None:
+                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
+                    for i in range(2):
+                        parts.append(f'步进{i}:{self.stepper_angles[i]}度')
+                    self._speak(f"{msg}：{'，'.join(parts)}")
+                else:
+                    self._speak("执行失败")
+            elif cmd_str == 'F':
+                if not self.test_mode and self.serial_conn and self.serial_conn.is_open:
+                    try:
+                        self.serial_conn.write(b'F\n')
+                    except Exception:
+                        pass
+                for i in range(2):
+                    self.stepper_running[i] = False
+                self._speak(msg)
+            else:
+                angles = self._send_batch_command(cmd_str)
+                if angles is not None:
+                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
+                    if 'D' in cmd_str.split(',')[0]:
+                        self._speak(msg)
                     else:
-                        self._speak("执行失败")
-
-            elif device_type == 'servo':
-                # 单舵机指令 — 先检查越界
-                self._warn_if_angle_clamped(cmd_str, device_id)
-                new_angle = self._send_command(cmd_str, device_id)
-                if new_angle is not None:
-                    self.current_angles[device_id] = new_angle
-                    if device_id == 0:
-                        self.current_angle = new_angle
-                    self._speak(f"{msg}，当前角度 {new_angle} 度")
+                        self._speak(f"{msg}：{'，'.join(parts)}")
                 else:
                     self._speak("执行失败")
 
-            elif device_type == 'stepper':
-                # V3: 步进指令 — 实际发送并更新状态
-                new_angle = self._send_command(cmd_str, device_id)
-                if new_angle is not None:
-                    self.stepper_angles[device_id] = new_angle
-                    self._speak(msg)
-                else:
-                    self._speak("执行失败")
-        else:
-            self._speak(f"听到：{text}，但无法理解")
+        elif device_type == 'servo':
+            # 单舵机指令 — 先检查越界
+            self._warn_if_angle_clamped(cmd_str, device_id)
+            new_angle = self._send_command(cmd_str, device_id)
+            if new_angle is not None:
+                self.current_angles[device_id] = new_angle
+                if device_id == 0:
+                    self.current_angle = new_angle
+                self._speak(f"{msg}，当前角度 {new_angle} 度")
+            else:
+                self._speak("执行失败")
+
+        elif device_type == 'stepper':
+            # V3: 步进指令 — 实际发送并更新状态
+            new_angle = self._send_command(cmd_str, device_id)
+            if new_angle is not None:
+                self.stepper_angles[device_id] = new_angle
+                self._speak(msg)
+            else:
+                self._speak("执行失败")
 
     # ─── 按钮监听 ───
 

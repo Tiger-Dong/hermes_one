@@ -28,6 +28,9 @@ class MockController(ServoVoiceController):
         self.whisper_model = None
         self.t2s = None
         self._speak_calls = []  # 记录 TTS 调用
+        # Mock LLM parser — 不可用，确保测试走 fallback 路径
+        self.llm_parser = MagicMock()
+        self.llm_parser.available = False
 
     def _setup_tts(self):
         pass
