@@ -474,7 +474,7 @@ class ServoVoiceController:
                 return (f'W,{sid},0', f'{prefix}已归零', sid, 'stepper', None)
 
             if '停止' in text:
-                return (f'Z,{sid}', f'{prefix}已停止', sid, 'stepper', None)
+                return (f'Z,{sid},0', f'{prefix}已停止', sid, 'stepper', None)
 
             if '正转' in text:
                 desc = f'{prefix}快速正转' if speed == 8 else f'{prefix}开始正转'

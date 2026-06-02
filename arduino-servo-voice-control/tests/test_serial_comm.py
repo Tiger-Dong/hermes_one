@@ -203,7 +203,7 @@ class TestSendStepperCommand(unittest.TestCase):
     def test_stepper_stop(self):
         """Z: 停止"""
         self.ctrl.stepper_running[0] = True
-        result = self.ctrl._send_command("Z,0")
+        result = self.ctrl._send_command("Z,0,0")
         self.assertFalse(self.ctrl.stepper_running[0])
 
     def test_stepper_wrap_360(self):

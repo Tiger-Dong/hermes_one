@@ -150,7 +150,7 @@ class TestParseCommandStepper(unittest.TestCase):
 
     def test_stop(self):
         result = self.ctrl._parse_command('步进停止')
-        self.assertEqual(result, ('Z,0', '步进已停止', 0, 'stepper', None))
+        self.assertEqual(result, ('Z,0,0', '步进已停止', 0, 'stepper', None))
 
     def test_home(self):
         result = self.ctrl._parse_command('步进归零')

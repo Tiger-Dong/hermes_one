@@ -229,7 +229,7 @@ class TestStepperContinuous(unittest.TestCase):
 
     def test_stop(self):
         self.sim.process_command("X,0,1,5")
-        resp = self.sim.process_command("Z,0")
+        resp = self.sim.process_command("Z,0,0")
         self.assertEqual(resp, "OKS,0,0")
         self.assertFalse(self.sim.stepper_running[0])
 
