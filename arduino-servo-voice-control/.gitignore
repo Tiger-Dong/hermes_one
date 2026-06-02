@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Virtual env
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Test fixtures / generated audio (large files, auto-generated)
+tests/fixtures/audio/*.wav
+
+# Test reports (auto-generated)
+reports/
+
+# OS
+.DS_Store
