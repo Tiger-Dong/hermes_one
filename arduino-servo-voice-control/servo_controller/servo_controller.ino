@@ -251,6 +251,7 @@ void processCommand(String cmd) {
   if (action == CMD_STOP_ALL_STEPPERS) {
     for (int i = 0; i < STEPPER_COUNT; i++) {
       stepperRunning[i] = false;
+      stepperDir[i] = 0;
       releaseStepper(i);
     }
     Serial.println("OKS,0,0");
@@ -359,17 +360,27 @@ void executeStepper(int id, char action, int value, int speed) {
     case CMD_STEPPER_HOME: // W: 归零
       moveStepperTo(id, 0, speed);
       break;
-    case CMD_STEPPER_CONT: // X: 连续旋转
-      stepperRunning[id] = (value != 0);
-      stepperDir[id] = (value > 0) ? 1 : 2;
-      stepperSpeed[id] = constrain(speed, 1, 10);
-      lastStepTime[id] = millis();
+    case CMD_STEPPER_CONT: // X: 连续旋转 (1=CW, 2=CCW; 0=兼容旧版停止)
+      if (value == 1 || value == 2) {
+        stepperRunning[id] = true;
+        stepperDir[id] = value;
+        stepperSpeed[id] = constrain(speed, 1, 10);
+        lastStepTime[id] = millis();
+      } else if (value == 0) {
+        stepperRunning[id] = false;
+        stepperDir[id] = 0;
+        releaseStepper(id);
+      } else {
+        Serial.println("ERR,04");
+        return;
+      }
       break;
     case CMD_STEPPER_SPEED:// C: 设置速度
       stepperSpeed[id] = constrain(value, 1, 10);
       break;
     case CMD_STEPPER_STOP: // Z: 停止
       stepperRunning[id] = false;
+      stepperDir[id] = 0;
       releaseStepper(id);
       break;
     default:

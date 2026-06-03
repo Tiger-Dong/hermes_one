@@ -225,7 +225,14 @@ class ServoVoiceController:
                 elif action == 'W':
                     self.stepper_angles[actual_id] = 0
                 elif action == 'X':
-                    self.stepper_running[actual_id] = (value != 0)
+                    # X direction: 1=CW, 2=CCW; keep 0 as backward-compatible stop
+                    speed = max(1, min(10, speed))
+                    if value in (1, 2):
+                        self.stepper_running[actual_id] = True
+                    elif value == 0:
+                        self.stepper_running[actual_id] = False
+                    else:
+                        return None
                     self.stepper_speeds[actual_id] = speed
                 elif action == 'C':
                     self.stepper_speeds[actual_id] = value
