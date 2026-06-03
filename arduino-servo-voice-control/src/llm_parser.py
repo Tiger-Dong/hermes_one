@@ -29,9 +29,11 @@ Available devices:
 
 Serial protocol commands:
 - Servo: R=rel CW, L=rel CCW, A=abs angle, H=home(0°), S=status
-- Stepper: T=abs angle, U=rel CW, V=rel CCW, W=home, X=continuous(1=CW,2=CCW), C=set speed, Z=stop
+- Stepper: T=abs angle, U=rel CW, V=rel CCW, W=home, X=continuous rotation, C=set speed, Z=stop
+- For X (continuous rotation), use value=1 for CW and value=2 for CCW
 - Batch: D=home all, E=query all, F=stop all steppers
 - Format: servo uses "action,id,value"; stepper uses "action,id,value,speed" (except W,C,Z)
+- For X, the "value" field is the direction code, not an angle
 
 Given user voice text (Chinese), output STRICT JSON:
 {
@@ -40,7 +42,7 @@ Given user voice text (Chinese), output STRICT JSON:
       "action": "A",           // single char command
       "device_id": 0,          // 0 or 1
       "device_type": "servo",  // "servo", "stepper", or "batch"
-      "value": 90,             // numeric value (use 0 if not applicable)
+      "value": 90,             // numeric value; for X use 1=CW, 2=CCW
       "speed": null,           // 1-10 for stepper, null for servo
       "msg": "一号舵机已转到90度"  // human-readable Chinese feedback
     }
@@ -52,6 +54,7 @@ Rules:
 - If text contains multiple independent commands, return multiple entries in "commands".
 - Default device_id is 0 when not specified.
 - Speed: 慢=2, 中=5, 快=8. Default 5.
+- For X, set value=1 for CW and value=2 for CCW.
 - For batch commands (D, E, F), set device_id=-1, device_type="batch", value=0, speed=null.
 - Output ONLY valid JSON. No markdown, no explanation."""
 
@@ -204,6 +207,7 @@ Rules:
         if action == "C":
             return f"{action},{device_id},{value}"
         if action == "X":
-            return f"{action},{device_id},{value},{speed or 5}"
+            direction = 2 if str(value) == "2" else 1
+            return f"{action},{device_id},{direction},{speed or 5}"
         # T, U, V
         return f"{action},{device_id},{value},{speed or 5}"
