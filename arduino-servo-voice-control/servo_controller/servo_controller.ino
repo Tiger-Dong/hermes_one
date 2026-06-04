@@ -50,8 +50,8 @@ const char CMD_REL_CCW  = 'L';
 const char CMD_ABS      = 'A';
 const char CMD_HOME     = 'H';
 const char CMD_STATUS   = 'S';
-const char CMD_BATCH    = 'D';
-const char CMD_QUERY_ALL = 'Q';
+const char CMD_BATCH_HOME    = 'D';
+const char CMD_QUERY_ALL_SERVO = 'Q';
 const char CMD_STEPPER_ABS    = 'T';
 const char CMD_STEPPER_CW     = 'U';
 const char CMD_STEPPER_CCW    = 'V';
@@ -191,21 +191,21 @@ void loop() {
 // ── 按钮检测 ──
 
 void checkButton() {
+  if ((millis() - lastDebounceTime) <= DEBOUNCE_DELAY) {
+    return;
+  }
+
   int reading = digitalRead(BUTTON_PIN);
 
   if (reading == LOW && !buttonPressed) {
-    if ((millis() - lastDebounceTime) > DEBOUNCE_DELAY) {
-      buttonPressed = true;
-      lastDebounceTime = millis();
-      Serial.println("BTN_PRESSED");
-      digitalWrite(LED_PIN, HIGH);
-    }
+    buttonPressed = true;
+    lastDebounceTime = millis();
+    Serial.println("BTN_PRESSED");
+    digitalWrite(LED_PIN, HIGH);
   } else if (reading == HIGH && buttonPressed) {
-    if ((millis() - lastDebounceTime) > DEBOUNCE_DELAY) {
-      buttonPressed = false;
-      lastDebounceTime = millis();
-      digitalWrite(LED_PIN, LOW);
-    }
+    buttonPressed = false;
+    lastDebounceTime = millis();
+    digitalWrite(LED_PIN, LOW);
   }
 }
 
@@ -236,8 +236,8 @@ void processCommand(String cmd) {
   char action = cmd.charAt(0);
 
   // ── Q: 查询所有舵机状态 ──
-  if (action == CMD_QUERY_ALL) {
-    sendAllStatus();
+  if (action == CMD_QUERY_ALL_SERVO) {
+    sendAllServoStatus();
     return;
   }
 
@@ -259,7 +259,7 @@ void processCommand(String cmd) {
   }
 
   // ── D: 批量操作 (全部归零/归位) — 同时归零舵机+步进 ──
-  if (action == CMD_BATCH) {
+  if (action == CMD_BATCH_HOME) {
     int firstComma = findComma(cmd, 1);
     if (firstComma == -1) {
       Serial.println("ERR,02");
@@ -305,12 +305,12 @@ void processCommand(String cmd) {
     Serial.println("ERR,03");
     return;
   }
-  executeSingle(devId, action, value);
+  executeSingleServo(devId, action, value);
 }
 
 // ── 执行单个舵机命令 ──
 
-void executeSingle(int servoId, char action, int value) {
+void executeSingleServo(int servoId, char action, int value) {
   int targetAngle = currentAngle[servoId];
 
   switch (action) {
@@ -416,7 +416,7 @@ void sendSingleStatus(int servoId) {
   Serial.println(currentAngle[servoId]);
 }
 
-void sendAllStatus() {
+void sendAllServoStatus() {
   Serial.print("ALL,");
   for (int i = 0; i < SERVO_COUNT; i++) {
     Serial.print(i);
