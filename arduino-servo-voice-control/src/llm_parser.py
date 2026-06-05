@@ -22,7 +22,8 @@ class LLMCommandParser:
 
     # 系统提示词：定义输出格式、可用设备、命令协议
     SYSTEM_PROMPT = """You are a command parser for an Arduino servo/stepper motor control system.
-Your ONLY job is to output a valid JSON object. Never output anything else.
+Output ONLY a raw JSON object. ABSOLUTELY NO other text, no thinking, no explanation.
+Start your response with { and end with }. Nothing before or after the JSON.
 
 ## Available devices
 - Servo #0 (一号舵机), Servo #1 (二号舵机) — angle range 0-180°
@@ -36,72 +37,50 @@ Your ONLY job is to output a valid JSON object. Never output anything else.
 - Format: servo uses "action,id,value"; stepper uses "action,id,value,speed" (except W,C,Z)
 - For X, the "value" field is the direction code, not an angle
 
-## IMPORTANT: Speech Recognition Errors (CRITICAL)
+## CRITICAL: Speech Recognition Errors — Be EXTREMELY Tolerant
 
-The input text comes from a speech-to-text (Whisper) system and is VERY likely to contain errors.
-You MUST be EXTREMELY tolerant of typos and phonetic mistakes.
+The input is from Whisper speech-to-text and VERY likely contains errors.
+Use pinyin phonetic similarity to match garbled text to real commands.
 
-Common speech recognition error patterns (pinyin/phonetic similarity):
-- "步进" (bù jìn) → "不进", "不近", "部近"
-- "顺时针" (shùn shí zhēn) → "顺序针", "顺时钟", "顺时真"
-- "逆时针" (nì shí zhēn) → "即时针", "议时针", "类时针"
-- "舵机" (duò jī) → "堕机", "堕基", "夺机"
-- "九十度" (jiǔ shí dù) → "旧时度", "酒石度", "就时读"
-- "归零" (guī líng) → "国会", "归灵", "龟零"
-- "连续" (lián xù) → "连续", "连需", "莲续"
-- "旋转" (xuán zhuǎn) → "选转", "玄转", "悬转"
-- "正转" (zhèng zhuǎn) → "证转", "征转", "整转"
-- "停止" (tíng zhǐ) → "庭止", "停只", "廷指"
+Device reference errors: "1号"/"一号"/"1" all mean device_id=0; "2号"/"二号"/"2" mean device_id=1
+- "步进" → "不进", "不近", "部近", "报进", "步近"
+- "舵机" → "堕机", "堕基", "夺机", "朵花"
+- "顺时针" → "顺序针", "顺时钟", "顺时真"
+- "逆时针" → "即时针", "议时针", "类时针"
+- "正转" → "证转", "征转", "整转", "正钻", "蒸转"
+- "反转" → "返转", "翻转", "贩转"
+- "归零" → "国会", "归灵", "龟零"
+- "停止" → "庭止", "停只", "廷指", "亭止"
+- "连续" → "连需", "莲续", "涟续"
+- "旋转" → "选转", "玄转", "悬转"
+- "九十度" → "旧时度", "酒石度", "就时读"
+- "打开冰箱" is NOT a motor command — return understood=false
 
-When you see characters that look like garbled speech recognition output,
-match them to the correct keywords using phonetic similarity (pinyin) and context.
+Examples (garbled → correct interpretation):
+- "不进顺序针" → "步进顺时针"
+- "堕机转到九十度" → "舵机转到九十度"
+- "不近连续玄转" → "步进连续旋转"
+- "1号步进正钻" → stepper device_id=0 正转(CW)
+- "一号报进停止" → stepper device_id=0 停止
+- "国灵" → "归零"
 
-Examples of how to interpret garbled text:
-- "不进顺序针" → clearly means "步进顺时针" (stepper clockwise)
-- "堕机转到九十度" → clearly means "舵机转到九十度" (servo to 90°)
-- "不近连续玄转" → clearly means "步进连续旋转" (stepper continuous rotation)
-- "国灵" → clearly means "归零" (home/zero)
-- "旧时度" → clearly means "九十度" (90 degrees)
+ALWAYS interpret phonetically similar text as a valid command when possible.
+Only return understood=false when the text is completely random with no recognizable pattern.
 
-If the phonetic pattern matches a known command, return understood=true with your best interpretation.
-Only return understood=false if the text is completely nonsensical even after phonetic matching.
+## Output (RAW JSON ONLY — no prefix, no suffix, no markdown, no thinking)
 
-## Output format (STRICT JSON, no markdown, no explanation)
+When you can interpret (even with typos):
+{"understood":true,"commands":[{"action":"A","device_id":0,"device_type":"servo","value":90,"speed":null,"msg":"一号舵机已转到90度"}],"raw_text":"输入文本"}
 
-### When you can interpret the command (even with typos):
-{
-  "understood": true,
-  "commands": [
-    {
-      "action": "A",
-      "device_id": 0,
-      "device_type": "servo",
-      "value": 90,
-      "speed": null,
-      "msg": "一号舵机已转到90度"
-    }
-  ],
-  "raw_text": "输入文本"
-}
-
-### When the input is truly nonsensical (no recognizable pattern at all):
-{
-  "understood": false,
-  "commands": [],
-  "raw_text": "输入文本",
-  "reason": "无法理解"
-}
+When truly nonsensical:
+{"understood":false,"commands":[],"raw_text":"输入文本","reason":"无法理解"}
 
 ## Rules
-- ALWAYS return valid JSON. NEVER include markdown formatting like ```json```.
-- ALWAYS return valid JSON even if the input looks like gibberish.
-- BE EXTREMELY TOLERANT of speech recognition errors — use phonetic matching.
-- If the text contains ANY recognizable device or action pattern (even with typos), interpret it.
-- Default device_id is 0 when not specified.
-- Speed: 慢=2, 中=5, 快=8. Default 5.
-- For X, set value=1 for CW and value=2 for CCW.
-- For batch commands (D, E, F), set device_id=-1, device_type="batch", value=0, speed=null.
-- Output ONLY the JSON object. No prefix, no suffix, no explanation text.
+- Start response with { and end with }. NOTHING ELSE.
+- NEVER use ```json```, NEVER write "Here's", "I think", "The user wants", or any explanation.
+- BE EXTREMELY TOLERANT of speech errors — prefer interpreting over rejecting.
+- Default device_id is 0 when not specified. Speed: 慢=2, 中=5, 快=8. Default 5.
+- For X: value=1 for CW, value=2 for CCW. For batch (D,E,F): device_id=-1, device_type="batch".
 """
 
     def __init__(
@@ -247,7 +226,6 @@ Only return understood=false if the text is completely nonsensical even after ph
             pass
 
         # Try to find JSON object within the text (handles LLM adding thinking text)
-        # Look for the first { and its matching }
         depth = 0
         start = None
         for i, ch in enumerate(content):
@@ -260,8 +238,99 @@ Only return understood=false if the text is completely nonsensical even after ph
                 if depth == 0 and start is not None:
                     return content[start:i+1]
 
+        # No JSON found — LLM returned thinking text. Try heuristic extraction.
+        extracted = self._extract_from_thinking(content)
+        if extracted:
+            return extracted
+
         # If no JSON found, return the original content for the error message
         return content
+
+    def _extract_from_thinking(self, content: str) -> Optional[str]:
+        """从 LLM 的思考过程中推断命令并构建 JSON
+
+        Handles patterns like:
+        "The user wants to control a stepper motor.
+         Input: \"一号步进归零\" (Stepper #1 home/zero).
+         1. **Analyze Input**: * \"一号\" -> ID 1. * \"步进\" -> Stepper. * \"归零\" -> Home/Zero.
+         2. **Map to Proto"
+        """
+        import re
+
+        # Extract the original input text from thinking
+        input_match = re.search(r'Input:.*?["\u201c](.+?)["\u201d]', content)
+        if not input_match:
+            input_match = re.search(r'"(.+?)"', content)
+        raw_text = input_match.group(1) if input_match else ""
+
+        # Detect device type from thinking text
+        content_lower = content.lower()
+        if "stepper" in content_lower:
+            device_type = "stepper"
+        elif "servo" in content_lower:
+            device_type = "servo"
+        elif "batch" in content_lower or "all" in content_lower:
+            device_type = "batch"
+        else:
+            # Fallback: check raw text
+            if "步进" in raw_text or "舵机" in raw_text:
+                device_type = "stepper" if "步进" in raw_text else "servo"
+            else:
+                return None
+
+        # Extract device_id from thinking
+        device_id = 0
+        if re.search(r'id\s*[=:]\s*1', content_lower):
+            device_id = 1
+        elif re.search(r'id\s*[=:]\s*0', content_lower):
+            device_id = 0
+
+        # Extract action from thinking
+        action = None
+        if "home" in content_lower or "zero" in content_lower or "归零" in raw_text:
+            action = "W" if device_type == "stepper" else "D"
+            value = 0
+        elif "stop" in content_lower or "停止" in raw_text:
+            action = "Z" if device_type == "stepper" else "D"
+            value = 0
+        elif "cw" in content_lower or "clockwise" in content_lower or "正转" in raw_text or "顺时针" in raw_text:
+            action = "U" if device_type == "stepper" else "R"
+            value = 90
+        elif "ccw" in content_lower or "counter" in content_lower or "反转" in raw_text or "逆时针" in raw_text:
+            action = "V" if device_type == "stepper" else "L"
+            value = 90
+        elif "reverse" in content_lower:
+            action = "V" if device_type == "stepper" else "L"
+            value = 90
+        elif "continuous" in content_lower or "旋转" in raw_text:
+            action = "X"
+            if "cw" in content_lower or "正" in raw_text:
+                value = 1
+            else:
+                value = 2
+        elif "angle" in content_lower or "转到" in raw_text or "度" in raw_text:
+            action = "T" if device_type == "stepper" else "A"
+            num_match = re.search(r'(\d+)', raw_text)
+            value = int(num_match.group(1)) if num_match else 90
+        else:
+            return None
+
+        # Build JSON
+        if device_type == "batch":
+            json_obj = {
+                "understood": True,
+                "commands": [{"action": action, "device_id": -1, "device_type": "batch", "value": value, "speed": None, "msg": "已执行"}],
+                "raw_text": raw_text
+            }
+        else:
+            speed = 5
+            json_obj = {
+                "understood": True,
+                "commands": [{"action": action, "device_id": device_id, "device_type": device_type, "value": value, "speed": speed, "msg": "已执行"}],
+                "raw_text": raw_text
+            }
+
+        return json.dumps(json_obj, ensure_ascii=False)
 
     def _build_serial_command(
         self,
