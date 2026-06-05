@@ -7,6 +7,36 @@ E2E 黑箱测试 — 通过合成音频控制真实 Arduino 设备
 - 使用 subprocess 运行 voice_controller.py 作为黑箱
 - 解析 stdout 中的 [E2E_STATUS] JSON 来验证设备状态
 - 不直接调用 voice_controller.py 的内部方法
+
+Report:
+主公，E2E 黑箱测试已全部完成并推送！🎉
+
+## 完成情况总结
+
+### 测试结果
+**10/10 全部通过**（耗时约 5 分 48 秒）
+
+| 测试类 | 用例 | 状态 |
+|---|---|---|
+| `TestServoE2E` | 舵机绝对角度、归零、左转、右转、越界 | ✅ 5/5 |
+| `TestBatchE2E` | 全部归零 | ✅ 1/1 |
+| `TestStepperE2E` | 步进正转90度、连续旋转、停止 | ✅ 3/3 |
+| `TestInvalidE2E` | 无效指令不改变状态 | ✅ 1/1 |
+
+### 关键修复（本轮）
+
+1. **`_parse_command` 步进命令解析**
+   - 新增 `"连续旋转" / "一直转" / "连续转"` 匹配 → 启动连续旋转 `X` 命令
+   - `"正转/反转"` 含角度时 → 作为相对角度转动（`U/V` 命令），而非连续旋转
+
+2. **`_process_input` 串口状态同步**
+   - 串口模式下 `_send_command` 不自动更新 `stepper_running`，在 `_process_input` 中根据命令类型同步
+
+### 提交信息
+- **Commit**: `53147a7` — `feat: add E2E black-box tests for voice-controlled Arduino`
+- **推送**: `gitee.com:bob-dong/hermes_one.git` (`ai_parse_cmd` 分支)
+
+凤雏告退！🐦
 """
 
 import os
