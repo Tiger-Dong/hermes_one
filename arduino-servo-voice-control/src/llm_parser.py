@@ -18,16 +18,17 @@ class LLMCommandParser:
     DEFAULT_API_KEY = "swqslwlCloud"
     DEFAULT_MODEL = "Qwen3.6-27B-4bit"
     WARMUP_TIMEOUT = 30  # seconds
-    REQUEST_TIMEOUT = 10  # seconds
+    REQUEST_TIMEOUT = 30  # seconds
 
     # 系统提示词：定义输出格式、可用设备、命令协议
     SYSTEM_PROMPT = """You are a command parser for an Arduino servo/stepper motor control system.
+Your ONLY job is to output a valid JSON object. Never output anything else.
 
-Available devices:
+## Available devices
 - Servo #0 (一号舵机), Servo #1 (二号舵机) — angle range 0-180°
 - Stepper #0 (一号步进), Stepper #1 (二号步进) — angle range 0-360°, supports continuous rotation
 
-Serial protocol commands:
+## Serial protocol commands
 - Servo: R=rel CW, L=rel CCW, A=abs angle, H=home(0°), S=status
 - Stepper: T=abs angle, U=rel CW, V=rel CCW, W=home, X=continuous rotation, C=set speed, Z=stop
 - For X (continuous rotation), use value=1 for CW and value=2 for CCW
@@ -35,28 +36,43 @@ Serial protocol commands:
 - Format: servo uses "action,id,value"; stepper uses "action,id,value,speed" (except W,C,Z)
 - For X, the "value" field is the direction code, not an angle
 
-Given user voice text (Chinese), output STRICT JSON:
+## Output format (STRICT JSON, no markdown, no explanation)
+
+### When the input is a recognizable command:
 {
+  "understood": true,
   "commands": [
     {
-      "action": "A",           // single char command
-      "device_id": 0,          // 0 or 1
-      "device_type": "servo",  // "servo", "stepper", or "batch"
-      "value": 90,             // numeric value; for X use 1=CW, 2=CCW
-      "speed": null,           // 1-10 for stepper, null for servo
-      "msg": "一号舵机已转到90度"  // human-readable Chinese feedback
+      "action": "A",
+      "device_id": 0,
+      "device_type": "servo",
+      "value": 90,
+      "speed": null,
+      "msg": "一号舵机已转到90度"
     }
   ],
-  "raw_text": "一号舵机转到90度"
+  "raw_text": "输入文本"
 }
 
-Rules:
-- If text contains multiple independent commands, return multiple entries in "commands".
+### When the input is gibberish, noisy, or unclear (e.g. garbled speech recognition):
+{
+  "understood": false,
+  "commands": [],
+  "raw_text": "输入文本",
+  "reason": "无法理解"
+}
+
+## Rules
+- ALWAYS return valid JSON. NEVER include markdown formatting like ```json```.
+- ALWAYS return valid JSON even if the input looks like gibberish or contains typos.
+- If the text is clearly garbled speech recognition output (random characters, no recognizable words), return the "not understood" format with understood=false.
+- If text might contain typos from speech recognition but the intent is clear (e.g. "舵机" might be "堕机"), still return understood=true with your best interpretation.
 - Default device_id is 0 when not specified.
 - Speed: 慢=2, 中=5, 快=8. Default 5.
 - For X, set value=1 for CW and value=2 for CCW.
 - For batch commands (D, E, F), set device_id=-1, device_type="batch", value=0, speed=null.
-- Output ONLY valid JSON. No markdown, no explanation."""
+- Output ONLY the JSON object. No prefix, no suffix, no explanation text.
+"""
 
     def __init__(
         self,
@@ -154,10 +170,19 @@ Rules:
                 lines = lines[:-1]
             content = "\n".join(lines).strip()
 
+        # Try to extract JSON from potentially noisy response (e.g., includes thinking text)
+        json_text = self._extract_json(content)
+
         try:
-            data = json.loads(content)
+            data = json.loads(json_text)
         except json.JSONDecodeError as e:
             print(f"⚠️ LLM 返回非 JSON: {e}\n   Content: {content[:200]}")
+            return None
+
+        # Handle "not understood" response (understood=false)
+        if data.get("understood") is False:
+            reason = data.get("reason", "无法理解")
+            print(f"⚠️ LLM 无法理解: {reason}")
             return None
 
         commands = data.get("commands", [])
@@ -181,6 +206,32 @@ Rules:
                 results.append((cmd_str, msg, device_id, device_type, speed))
 
         return results if results else None
+
+    def _extract_json(self, content: str) -> str:
+        """从 LLM 返回的文本中提取 JSON（可能包含思考过程或其他文本）"""
+        # Try direct parse first
+        try:
+            json.loads(content)
+            return content
+        except json.JSONDecodeError:
+            pass
+
+        # Try to find JSON object within the text (handles LLM adding thinking text)
+        # Look for the first { and its matching }
+        depth = 0
+        start = None
+        for i, ch in enumerate(content):
+            if ch == '{':
+                if start is None:
+                    start = i
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0 and start is not None:
+                    return content[start:i+1]
+
+        # If no JSON found, return the original content for the error message
+        return content
 
     def _build_serial_command(
         self,
