@@ -40,7 +40,7 @@ class ServoVoiceController:
     BAUDRATE = 115200
 
     # Whisper 配置
-    WHISPER_MODEL_NAME = "medium"
+    WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL_NAME", "medium")
     WHISPER_LANGUAGE = "zh"
 
     # 录音配置
@@ -54,8 +54,21 @@ class ServoVoiceController:
     SILENCE_DURATION = 1.5
     MAX_RECORDING = 20
 
-    def __init__(self, test_mode: bool = False):
+    def __init__(
+        self,
+        test_mode: bool = False,
+        audio_file: Optional[str] = None,
+        status_json: bool = False,
+        no_feedback: bool = False,
+        one_shot: bool = False,
+        no_llm: bool = False,
+    ):
         self.test_mode = test_mode
+        self.audio_file = audio_file
+        self.status_json = status_json
+        self.no_feedback = no_feedback
+        self.one_shot = one_shot
+        self.no_llm = no_llm
         self.current_angle = 90
         self.current_angles = {0: 90, 1: 90}  # 2 个舵机
         self.stepper_angles = {0: 0, 1: 0}     # 2 个步进电机角度
@@ -67,7 +80,10 @@ class ServoVoiceController:
         self.tts = pyttsx3.init()
         self.t2s = opencc.OpenCC('t2s')
         self.llm_parser = LLMCommandParser()
-        self._setup_tts()
+        if not self.no_feedback:
+            self._setup_tts()
+        else:
+            self.tts = None
         self._load_whisper_model()
 
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -77,6 +93,8 @@ class ServoVoiceController:
         self.running = False
 
     def _setup_tts(self):
+        if self.tts is None:
+            return
         self.tts.setProperty('rate', 180)
         self.tts.setProperty('volume', 0.9)
         for v in self.tts.getProperty('voices'):
@@ -97,6 +115,23 @@ class ServoVoiceController:
             sys.exit(1)
 
     def _record_audio(self) -> Optional[str]:
+        # E2E 测试模式: 从文件读取音频
+        if self.audio_file:
+            if not os.path.exists(self.audio_file):
+                print(f"❌ 音频文件不存在: {self.audio_file}")
+                return None
+            print(f"📄 从文件读取音频: {self.audio_file}")
+            import wave as _wave
+            frames = []
+            with _wave.open(self.audio_file, 'rb') as wf:
+                chunk_size = 1024
+                while True:
+                    data = wf.readframes(chunk_size)
+                    if not data:
+                        break
+                    frames.append(data)
+            return self._whisper_transcribe(frames) if frames else None
+
         pa = pyaudio.PyAudio()
         stream = pa.open(
             format=self.FORMAT, channels=self.CHANNELS, rate=self.RATE,
@@ -159,6 +194,8 @@ class ServoVoiceController:
 
     def _speak(self, text: str):
         print(f"🔊 {text}")
+        if self.no_feedback or self.tts is None:
+            return
         try:
             self.tts.say(text)
             self.tts.runAndWait()
@@ -190,13 +227,28 @@ class ServoVoiceController:
             if resp == "READY":
                 print(f"✅ 已连接 ({port})")
                 self._speak("系统启动完成")
-                return True
-            print(f"⚠️ 非预期响应: '{resp}'")
+            else:
+                print(f"⚠️ 非预期响应: '{resp}'")
+            # 同步 Arduino 实际状态（串口打开可能触发 DTR 复位）
+            self._sync_arduino_state()
             return True
         except Exception as e:
             print(f"❌ 串口连接失败 ({port}): {e}")
             self._speak("连接失败，请重新检查")
             return False
+
+    def _sync_arduino_state(self):
+        """查询 Arduino 当前状态并同步到本地"""
+        if not self.serial_conn or not self.serial_conn.is_open:
+            return
+        try:
+            self.serial_conn.write(b'Q\n')
+            resp = self.serial_conn.readline().decode().strip()
+            if resp.startswith("ALL,"):
+                self._parse_all_response(resp)
+                print(f"🔄 状态同步: servo={dict(self.current_angles)}")
+        except Exception as e:
+            print(f"⚠️ 状态同步失败: {e}")
 
     def _send_command(self, cmd: str, servo_id: int = 0) -> Optional[int]:
         """发送串口命令，返回新角度或 None
@@ -352,6 +404,8 @@ class ServoVoiceController:
         """识别设备类型: stepper / servo"""
         if '步进' in text:
             return 'stepper'
+        if '电机' in text and '舵机' not in text:
+            return 'stepper'
         if '舵机' in text:
             return 'servo'
         return 'servo'  # 默认
@@ -486,11 +540,29 @@ class ServoVoiceController:
             if '停止' in text:
                 return (f'Z,{sid},0', f'{prefix}已停止', sid, 'stepper', None)
 
+            # 提取角度数字（供后续多个分支复用）
+            cleaned = re.sub(r'步进[1-2一二]|步进', '', text)
+            cleaned = re.sub(r'[1-2一二]号步进|[1-2一二]号', '', cleaned)
+            numbers = re.findall(r'\d+', cleaned)
+            angle = int(numbers[0]) if numbers else 0
+
+            # 连续旋转（不含具体角度）
+            if any(kw in text for kw in ['连续旋转', '一直转', '连续转', '不停']):
+                desc = f'{prefix}快速连续旋转' if speed == 8 else f'{prefix}开始连续旋转'
+                return (f'X,{sid},1,{speed}', desc, sid, 'stepper', speed)
+
+            # 正转/反转：含角度时作为相对角度转动，不含角度时作为连续旋转
             if '正转' in text:
+                if angle > 0:
+                    desc = f'{prefix}顺时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
+                    return (f'U,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
                 desc = f'{prefix}快速正转' if speed == 8 else f'{prefix}开始正转'
                 return (f'X,{sid},1,{speed}', desc, sid, 'stepper', speed)
 
             if '反转' in text:
+                if angle > 0:
+                    desc = f'{prefix}逆时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
+                    return (f'V,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
                 desc = f'{prefix}快速反转' if speed == 8 else f'{prefix}开始反转'
                 return (f'X,{sid},2,{speed}', desc, sid, 'stepper', speed)
 
@@ -498,12 +570,6 @@ class ServoVoiceController:
             has_angle_kw = any(kw in text for kw in ['转到', '调到', '设置', '定位', '顺时针', '向右', '逆时针', '向左'])
             if not has_angle_kw and (text.endswith(('慢', '中', '快')) or text.endswith(('慢速', '中速', '快速'))):
                 return (f'C,{sid},{speed}', f'{prefix}速度已设为{spd_name}', sid, 'stepper', speed)
-
-            # 角度指令
-            cleaned = re.sub(r'步进[1-2一二]|步进', '', text)
-            cleaned = re.sub(r'[1-2一二]号步进|[1-2一二]号', '', cleaned)
-            numbers = re.findall(r'\d+', cleaned)
-            angle = int(numbers[0]) if numbers else 0
 
             if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
                 desc = f'{prefix}顺时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
@@ -587,7 +653,7 @@ class ServoVoiceController:
         print(f"📝 识别结果: {text}")
 
         # --- Phase 1: 尝试 LLM 解析 ---
-        if self.llm_parser.available:
+        if not self.no_llm and self.llm_parser.available:
             try:
                 llm_results = self.llm_parser.parse(text)
                 if llm_results:
@@ -671,9 +737,34 @@ class ServoVoiceController:
             new_angle = self._send_command(cmd_str, device_id)
             if new_angle is not None:
                 self.stepper_angles[device_id] = new_angle
+                # 同步步进运行状态（串口模式下 _send_command 不会自动更新 stepper_running）
+                action = cmd_str.split(',')[0]
+                if action == 'X':
+                    direction = int(cmd_str.split(',')[2])
+                    if direction in (1, 2):
+                        self.stepper_running[device_id] = True
+                    elif direction == 0:
+                        self.stepper_running[device_id] = False
+                elif action == 'Z':
+                    self.stepper_running[device_id] = False
                 self._speak(msg)
             else:
                 self._speak("执行失败")
+
+        # E2E: 输出 JSON 状态
+        if self.status_json:
+            self._print_status_json()
+
+    def _print_status_json(self):
+        """输出当前所有设备状态为 JSON"""
+        import json
+        status = {
+            "servo_angles": dict(self.current_angles),
+            "stepper_angles": dict(self.stepper_angles),
+            "stepper_running": dict(self.stepper_running),
+            "stepper_speeds": dict(self.stepper_speeds),
+        }
+        print(f"[E2E_STATUS] {json.dumps(status, ensure_ascii=False)}")
 
     # ─── 按钮监听 ───
 
@@ -713,6 +804,21 @@ class ServoVoiceController:
 
     def run(self):
         """按钮触发模式"""
+        # E2E 测试模式: 使用音频文件，跳过按钮等待
+        if self.audio_file:
+            self._init_connection("音频文件 E2E 测试")
+            print(f"\n📄 E2E 模式: {self.audio_file}\n")
+            self.listen_and_control()
+            if self.one_shot:
+                self.cleanup()
+                return
+            while self.running:
+                self.listen_and_control()
+                if self.one_shot:
+                    break
+            self.cleanup()
+            return
+
         self._init_connection("Whisper 离线语音识别")
         print("\n🎩 按下 Arduino 按钮开始录音，Ctrl+C 退出\n")
 
@@ -738,10 +844,20 @@ class ServoVoiceController:
                 break
             if text:
                 self._process_input(text)
+                if self.one_shot:
+                    break
         self.cleanup()
 
     def run_continuous(self):
         """连续监听模式"""
+        # E2E 测试模式: 使用音频文件
+        if self.audio_file:
+            self._init_connection("音频文件 E2E 测试")
+            print(f"\n📄 E2E 模式: {self.audio_file}\n")
+            self.listen_and_control()
+            self.cleanup()
+            return
+
         self._init_connection("连续监听模式")
         print("\n🎩 直接说话即可控制，Ctrl+C 退出\n")
         self._speak("连续监听模式已启动")
@@ -770,9 +886,21 @@ def main():
     parser.add_argument('--text', action='store_true', help='文本输入模式')
     parser.add_argument('--test', action='store_true', help='测试模式')
     parser.add_argument('--continuous', action='store_true', help='连续监听模式')
+    parser.add_argument('--audio-file', type=str, default=None, help='E2E: 从 WAV 文件读取音频替代麦克风')
+    parser.add_argument('--status-json', action='store_true', help='E2E: 执行后输出 JSON 状态')
+    parser.add_argument('--no-feedback', action='store_true', help='E2E: 禁用 TTS 语音反馈')
+    parser.add_argument('--one-shot', action='store_true', help='E2E: 执行一次后退出')
+    parser.add_argument('--no-llm', action='store_true', help='E2E: 禁用 LLM 解析，仅使用正则解析')
     args = parser.parse_args()
 
-    controller = ServoVoiceController(test_mode=args.test)
+    controller = ServoVoiceController(
+        test_mode=args.test,
+        audio_file=args.audio_file,
+        status_json=args.status_json,
+        no_feedback=args.no_feedback,
+        one_shot=args.one_shot,
+        no_llm=args.no_llm,
+    )
     try:
         if args.text:
             controller.run_text()
