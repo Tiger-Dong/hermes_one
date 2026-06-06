@@ -57,14 +57,14 @@ class ServoVoiceController:
     def __init__(
         self,
         test_mode: bool = False,
-        audio_file: Optional[str] = None,
         status_json: bool = False,
         no_feedback: bool = False,
         one_shot: bool = False,
         no_llm: bool = False,
+        text_mode: bool = False,
     ):
         self.test_mode = test_mode
-        self.audio_file = audio_file
+        self.text_mode = text_mode
         self.status_json = status_json
         self.no_feedback = no_feedback
         self.one_shot = one_shot
@@ -77,14 +77,20 @@ class ServoVoiceController:
         self.running = True
         self.serial_conn: Optional[serial.Serial] = None
         self.whisper_model = None
-        self.tts = pyttsx3.init()
         self.t2s = opencc.OpenCC('t2s')
-        self.llm_parser = LLMCommandParser()
+        # 跳过 LLM 初始化当 no_llm=True
+        if not self.no_llm:
+            self.llm_parser = LLMCommandParser()
+        else:
+            self.llm_parser = None
         if not self.no_feedback:
+            self.tts = pyttsx3.init()
             self._setup_tts()
         else:
             self.tts = None
-        self._load_whisper_model()
+        # 文本模式不需要加载 Whisper 模型
+        if not self.text_mode:
+            self._load_whisper_model()
 
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -115,23 +121,6 @@ class ServoVoiceController:
             sys.exit(1)
 
     def _record_audio(self) -> Optional[str]:
-        # E2E 测试模式: 从文件读取音频
-        if self.audio_file:
-            if not os.path.exists(self.audio_file):
-                print(f"❌ 音频文件不存在: {self.audio_file}")
-                return None
-            print(f"📄 从文件读取音频: {self.audio_file}")
-            import wave as _wave
-            frames = []
-            with _wave.open(self.audio_file, 'rb') as wf:
-                chunk_size = 1024
-                while True:
-                    data = wf.readframes(chunk_size)
-                    if not data:
-                        break
-                    frames.append(data)
-            return self._whisper_transcribe(frames) if frames else None
-
         pa = pyaudio.PyAudio()
         stream = pa.open(
             format=self.FORMAT, channels=self.CHANNELS, rate=self.RATE,
@@ -477,6 +466,76 @@ class ServoVoiceController:
         """文本中是否明确提及了舵机"""
         return bool(re.search(r'舵机|[12一二][号度]', text))
 
+    def _cn_to_num(self, text: str) -> str:
+        """将中文数字转换为阿拉伯数字
+
+        支持复杂组合: 四十五(45), 一百二十(120), 九十(90)
+        """
+        cn_digits = {'零': 0, '一': 1, '二': 2, '三': 3, '四': 4,
+                     '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+        cn_multipliers = {'十': 10, '百': 100, '千': 1000, '万': 10000, '亿': 100000000}
+
+        # 逐字符解析，将连续的数字部分转为数值
+        result = ""
+        current_num = 0  # 当前正在构建的数值
+        in_number = False  # 是否在数字序列中
+
+        i = 0
+        while i < len(text):
+            ch = text[i]
+
+            # 中文数字
+            if ch in cn_digits:
+                digit = cn_digits[ch]
+                if i + 1 < len(text) and text[i + 1] in cn_multipliers:
+                    mult = cn_multipliers[text[i + 1]]
+                    current_num += digit * mult
+                    i += 2
+                    in_number = True
+                    continue
+                else:
+                    current_num = current_num * 10 + digit
+                    i += 1
+                    in_number = True
+                    continue
+
+            # 阿拉伯数字
+            if ch.isdigit():
+                digit = int(ch)
+                if i + 1 < len(text) and text[i + 1] in cn_multipliers:
+                    mult = cn_multipliers[text[i + 1]]
+                    current_num += digit * mult
+                    i += 2
+                    in_number = True
+                    continue
+                else:
+                    current_num = current_num * 10 + digit
+                    i += 1
+                    in_number = True
+                    continue
+
+            # 乘数（前面没数字的情况，如"十"=10）
+            if ch in cn_multipliers:
+                current_num += cn_multipliers[ch]
+                i += 1
+                in_number = True
+                continue
+
+            # 非数字字符 — 如果前面有数值，先输出
+            if in_number:
+                result += str(current_num)
+                current_num = 0
+                in_number = False
+
+            result += ch
+            i += 1
+
+        # 末尾的数值
+        if in_number:
+            result += str(current_num)
+
+        return result
+
     def _extract_angle(self, text: str, servo_id: Optional[int]) -> int:
         """从文本中提取角度数字
 
@@ -487,9 +546,13 @@ class ServoVoiceController:
             # 清理所有可能的舵机编号表达，避免误取
             cleaned = re.sub(r'舵机[1-2一二两]', '', text)
             cleaned = re.sub(r'[1-2一二两]号', '', cleaned)
+            # 先转换中文数字
+            cleaned = self._cn_to_num(cleaned)
             numbers = re.findall(r'\d+', cleaned)
         else:
-            numbers = re.findall(r'\d+', text)
+            # 转换中文数字
+            cleaned = self._cn_to_num(text)
+            numbers = re.findall(r'\d+', cleaned)
         return int(numbers[0]) if numbers else 0
 
     def _servo_id_to_cn(self, servo_id: int) -> str:
@@ -543,6 +606,8 @@ class ServoVoiceController:
             # 提取角度数字（供后续多个分支复用）
             cleaned = re.sub(r'步进[1-2一二]|步进', '', text)
             cleaned = re.sub(r'[1-2一二]号步进|[1-2一二]号', '', cleaned)
+            # 转换中文数字
+            cleaned = self._cn_to_num(cleaned)
             numbers = re.findall(r'\d+', cleaned)
             angle = int(numbers[0]) if numbers else 0
 
@@ -650,21 +715,21 @@ class ServoVoiceController:
 
     def _process_input(self, text: str):
         """统一的指令处理入口（语音和文本共用）"""
-        print(f"📝 识别结果: {text}")
+        print(f"📝 识别结果: {text}", flush=True)
 
         # --- Phase 1: 尝试 LLM 解析 ---
-        if not self.no_llm and self.llm_parser.available:
+        if not self.no_llm and self.llm_parser and self.llm_parser.available:
             try:
                 llm_results = self.llm_parser.parse(text)
                 if llm_results:
-                    print(f"🤖 LLM 解析成功，共 {len(llm_results)} 条命令")
+                    print(f"🤖 LLM 解析成功，共 {len(llm_results)} 条命令", flush=True)
                     for cmd in llm_results:
                         self._execute_parsed_command(cmd)
                     return
                 else:
-                    print("🤖 LLM 无法解析，fallback 到正则...")
+                    print("🤖 LLM 无法解析，fallback 到正则...", flush=True)
             except Exception as e:
-                print(f"⚠️ LLM 解析异常: {e}, fallback...")
+                print(f"⚠️ LLM 解析异常: {e}, fallback...", flush=True)
 
         # --- Phase 2: Fallback 到现有正则解析 ---
         cmd = self._parse_command(text)
@@ -764,7 +829,7 @@ class ServoVoiceController:
             "stepper_running": dict(self.stepper_running),
             "stepper_speeds": dict(self.stepper_speeds),
         }
-        print(f"[E2E_STATUS] {json.dumps(status, ensure_ascii=False)}")
+        print(f"[E2E_STATUS] {json.dumps(status, ensure_ascii=False)}", flush=True)
 
     # ─── 按钮监听 ───
 
@@ -804,21 +869,6 @@ class ServoVoiceController:
 
     def run(self):
         """按钮触发模式"""
-        # E2E 测试模式: 使用音频文件，跳过按钮等待
-        if self.audio_file:
-            self._init_connection("音频文件 E2E 测试")
-            print(f"\n📄 E2E 模式: {self.audio_file}\n")
-            self.listen_and_control()
-            if self.one_shot:
-                self.cleanup()
-                return
-            while self.running:
-                self.listen_and_control()
-                if self.one_shot:
-                    break
-            self.cleanup()
-            return
-
         self._init_connection("Whisper 离线语音识别")
         print("\n🎩 按下 Arduino 按钮开始录音，Ctrl+C 退出\n")
 
@@ -834,14 +884,16 @@ class ServoVoiceController:
 
     def run_text(self):
         """文本测试模式"""
+        import sys
         self._init_connection("文本测试模式")
-        print("\n⌨️ 输入指令，Ctrl+C 退出\n")
+        print("\n⌨️ 输入指令，Ctrl+C 退出\n", flush=True)
 
         while self.running:
-            try:
-                text = input("🎤 指令: ").strip()
-            except (EOFError, KeyboardInterrupt):
+            print("🎤 指令: ", end="", flush=True)
+            line = sys.stdin.readline()
+            if not line:  # EOF
                 break
+            text = line.strip()
             if text:
                 self._process_input(text)
                 if self.one_shot:
@@ -850,14 +902,6 @@ class ServoVoiceController:
 
     def run_continuous(self):
         """连续监听模式"""
-        # E2E 测试模式: 使用音频文件
-        if self.audio_file:
-            self._init_connection("音频文件 E2E 测试")
-            print(f"\n📄 E2E 模式: {self.audio_file}\n")
-            self.listen_and_control()
-            self.cleanup()
-            return
-
         self._init_connection("连续监听模式")
         print("\n🎩 直接说话即可控制，Ctrl+C 退出\n")
         self._speak("连续监听模式已启动")
@@ -886,7 +930,6 @@ def main():
     parser.add_argument('--text', action='store_true', help='文本输入模式')
     parser.add_argument('--test', action='store_true', help='测试模式')
     parser.add_argument('--continuous', action='store_true', help='连续监听模式')
-    parser.add_argument('--audio-file', type=str, default=None, help='E2E: 从 WAV 文件读取音频替代麦克风')
     parser.add_argument('--status-json', action='store_true', help='E2E: 执行后输出 JSON 状态')
     parser.add_argument('--no-feedback', action='store_true', help='E2E: 禁用 TTS 语音反馈')
     parser.add_argument('--one-shot', action='store_true', help='E2E: 执行一次后退出')
@@ -895,7 +938,7 @@ def main():
 
     controller = ServoVoiceController(
         test_mode=args.test,
-        audio_file=args.audio_file,
+        text_mode=args.text,
         status_json=args.status_json,
         no_feedback=args.no_feedback,
         one_shot=args.one_shot,
