@@ -189,6 +189,10 @@ class StepperCommandMatcher:
             1: to_pinyin("二号"),
         }
 
+        # 各设备的当前速度和方向（由 voice_controller 更新）
+        self.current_speeds = {0: 5, 1: 5}
+        self.current_dirs = {0: 1, 1: 1}  # 1=CW, 2=CCW
+
     def _extract_device_id(self, text_pinyin: str) -> int:
         """从拼音文本中提取设备 ID。
 
@@ -218,20 +222,22 @@ class StepperCommandMatcher:
 
         return best_id
 
-    def _extract_speed(self, text_pinyin: str) -> int:
-        """从拼音文本中提取速度，默认 5。"""
-        best_speed = 5
-        best_sim = 0.0
+    # 速度关键词
+    SPEED_KEYWORDS = {
+        "man": 2,
+        "man su": 2,
+        "zhong": 5,
+        "zhong su": 5,
+        "kuai": 8,
+        "kuai su": 8,
+    }
 
+    def _extract_speed(self, text_pinyin: str) -> Optional[int]:
+        """从拼音文本中提取速度。返回 None 表示未检测到速度词。"""
         for kw_py, speed in self.SPEED_KEYWORDS.items():
             if fuzzy_contains(text_pinyin, kw_py, threshold=0.85):
                 return speed
-            sim = pinyin_similarity(text_pinyin, kw_py)
-            if sim > best_sim and sim > 0.4:
-                best_sim = sim
-                best_speed = speed
-
-        return best_speed
+        return None
 
     def match(self, text: str) -> Optional[tuple]:
         """
@@ -271,11 +277,21 @@ class StepperCommandMatcher:
 
         # 4. 提取参数
         angle = extract_number(py, default=0)
-        speed = self._extract_speed(py) if needs_speed else 5
+
+        # 速度：命令中显式提到速度词则更新，否则沿用当前记忆值
+        explicit_speed = self._extract_speed(py)
+        if explicit_speed is not None:
+            self.current_speeds[device_id] = explicit_speed
+        speed = self.current_speeds.get(device_id, 5)
 
         # 5. 构建命令
         if action == "X":
-            direction = default_value if default_value is not None else 1
+            # 方向：命令中显式提到方向词则更新，否则沿用当前记忆值
+            if "fan" in py or "ni" in py:
+                self.current_dirs[device_id] = 2
+            elif "zheng" in py or "shun" in py:
+                self.current_dirs[device_id] = 1
+            direction = self.current_dirs.get(device_id, 1)
             cmd_str = f"{action},{device_id},{direction},{speed}"
             dir_desc = "正转" if direction == 1 else "反转"
             desc = f"{device_name}{dir_desc}"
