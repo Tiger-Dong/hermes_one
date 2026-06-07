@@ -242,12 +242,15 @@ class ServoVoiceController:
     # ─── TTS ───
 
     def _speak(self, text: str):
+        """TTS 播报 — 确保每次朗读完整结束后再返回"""
         print(f"🔊 {text}")
         if self.no_feedback or self.tts is None:
             return
         try:
             self.tts.say(text)
             self.tts.runAndWait()
+            # 给音频输出留小段缓冲，避免被下一条命令截断
+            time.sleep(0.3)
         except Exception as e:
             print(f"⚠️ TTS 失败: {e}")
 
@@ -745,8 +748,8 @@ class ServoVoiceController:
 
         return None
 
-    def _warn_if_angle_clamped(self, cmd_str: str, servo_id: int):
-        """检查指令是否会导致角度越界，若越界则 TTS 提示"""
+    def _warn_if_angle_clamped(self, cmd_str: str, servo_id: int, entry: dict):
+        """检查指令是否会导致角度越界，若越界则 TTS 提示并记录到日志"""
         if servo_id < 0 or servo_id not in self.current_angles:
             return
         parts = cmd_str.split(',')
@@ -769,9 +772,9 @@ class ServoVoiceController:
             return
 
         if target < 0:
-            self._speak("目标角度超出范围，已限制到 0 度")
+            self._speak_and_log(entry, "目标角度超出范围，已限制到 0 度")
         elif target > 180:
-            self._speak("目标角度超出范围，已限制到 180 度")
+            self._speak_and_log(entry, "目标角度超出范围，已限制到 180 度")
 
     def _process_input(self, text: str):
         """统一的指令处理入口（语音和文本共用）—— 带日志记录"""
@@ -902,7 +905,7 @@ class ServoVoiceController:
 
         elif device_type == 'servo':
             # 单舵机指令 — 先检查越界
-            self._warn_if_angle_clamped(cmd_str, device_id)
+            self._warn_if_angle_clamped(cmd_str, device_id, entry)
             entry["arduino_sent"] = cmd_str
             new_angle = self._send_command(cmd_str, device_id)
             if new_angle is not None:
@@ -1078,7 +1081,7 @@ class ServoVoiceController:
             print(f"[{line_num}/{len(commands)}] {text}")
             print(f"{'─' * 40}")
             self._process_input(text)
-            time.sleep(0.3)  # 命令间短暂间隔
+            time.sleep(0.1)  # 命令间短暂间隔（TTS 已在 _speak 中留缓冲）
 
         # 执行完毕，输出报告
         print(f"\n{'=' * 50}")
