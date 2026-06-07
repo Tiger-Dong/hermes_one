@@ -1,30 +1,18 @@
 /*
- * 语音控制舵机+步进 - Arduino 固件 V3
- * 硬件: Arduino Uno + SG90 舵机 (×2) + 28BYJ-48 步进电机 (×1~2) + 按钮
- * 功能: 接收串口指令控制舵机和步进电机，支持相对/绝对角度、连续旋转、速度控制
+ * 语音控制步进电机 - Arduino 固件 V4
+ * 硬件: Arduino Uno + 28BYJ-48 步进电机 (×2) + 按钮
+ * 功能: 接收串口指令控制步进电机，支持绝对/相对角度、连续旋转、速度控制
  * 接线:
- *   - 舵机 #0 信号线 -> D10 (PWM)
- *   - 舵机 #1 信号线 -> D11 (PWM)
  *   - 步进 #0 IN1~IN4 -> D2,D3,D4,D5
- *   - 步进 #1 IN1~IN4 -> D6,D7,D8,D9 (预留)
- *   - 所有舵机电源线(红) -> 5V (多舵机建议外部电源)
- *   - 所有舵机地线(棕/黑) -> GND (共地)
+ *   - 步进 #1 IN1~IN4 -> D6,D7,D8,D9
+ *   - D10, D11 已释放 (可用于其他 GPIO)
  *   - 按钮 -> D12 (一端接D12, 一端接GND, 使用内部上拉)
  *   - LED 状态灯 -> D13 (板载LED)
  */
 
-#include <Servo.h>
-
 // ── 引脚定义 ──
 const int BUTTON_PIN = 12;    // 按钮引脚
 const int LED_PIN = 13;       // 状态 LED (板载)
-
-// ── 舵机配置 ──
-#define SERVO_COUNT 2          // 舵机数量
-const int SERVO_PINS[] = {10, 11};
-const int SERVO_MIN = 0;
-const int SERVO_MAX = 180;
-const int SERVO_INIT = 90;
 
 // ── 步进配置 ──
 #define STEPPER_COUNT 2
@@ -44,14 +32,7 @@ const int STEP_SEQ[8][4] = {
   {0, 0, 0, 1}
 };
 
-// ── 串口协议 ──
-const char CMD_REL_CW   = 'R';
-const char CMD_REL_CCW  = 'L';
-const char CMD_ABS      = 'A';
-const char CMD_HOME     = 'H';
-const char CMD_STATUS   = 'S';
-const char CMD_BATCH_HOME    = 'D';
-const char CMD_QUERY_ALL_SERVO = 'Q';
+// ── 串口协议 V4 (步进专用) ──
 const char CMD_STEPPER_ABS    = 'T';
 const char CMD_STEPPER_CW     = 'U';
 const char CMD_STEPPER_CCW    = 'V';
@@ -59,15 +40,13 @@ const char CMD_STEPPER_HOME   = 'W';
 const char CMD_STEPPER_CONT   = 'X';
 const char CMD_STEPPER_SPEED  = 'C';
 const char CMD_STEPPER_STOP   = 'Z';
-const char CMD_QUERY_EVERYTHING = 'E';
-const char CMD_STOP_ALL_STEPPERS = 'F';
+const char CMD_BATCH_HOME     = 'D';
+const char CMD_QUERY_ALL      = 'E';
+const char CMD_STOP_ALL       = 'F';
 
 const unsigned long BAUDRATE = 115200;
 
 // ── 全局变量 ──
-Servo servos[SERVO_COUNT];
-int currentAngle[SERVO_COUNT];
-
 int stepperCurrentStep[STEPPER_COUNT];
 int stepperAngle[STEPPER_COUNT];
 int stepperSpeed[STEPPER_COUNT];
@@ -86,12 +65,6 @@ int findComma(String str, int startFrom) {
     if (str.charAt(i) == ',') return i;
   }
   return -1;
-}
-
-String getServoName(int id) {
-  const char* names[] = {"一号", "二号"};
-  if (id >= 0 && id < SERVO_COUNT) return String(names[id]);
-  return String("未知");
 }
 
 String getStepperName(int id) {
@@ -146,11 +119,9 @@ void setup() {
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   pinMode(LED_PIN, OUTPUT);
 
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    servos[i].attach(SERVO_PINS[i]);
-    servos[i].write(SERVO_INIT);
-    currentAngle[i] = SERVO_INIT;
-  }
+  // D10, D11 已释放，可作为通用 GPIO 使用
+  // 如需使用，取消下面注释:
+  // pinMode(10, OUTPUT); pinMode(11, OUTPUT);
 
   for (int i = 0; i < STEPPER_COUNT; i++) {
     for (int p = 0; p < 4; p++) {
@@ -164,13 +135,13 @@ void setup() {
     stepperDir[i] = 0;
   }
 
-  digitalWrite(LED_PIN, HIGH);
-  delay(200);
-  digitalWrite(LED_PIN, LOW);
-  delay(200);
-  digitalWrite(LED_PIN, HIGH);
-  delay(200);
-  digitalWrite(LED_PIN, LOW);
+  // LED 闪烁三次表示启动
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(LED_PIN, HIGH);
+    delay(200);
+    digitalWrite(LED_PIN, LOW);
+    delay(200);
+  }
 
   Serial.println("READY");
 }
@@ -235,20 +206,14 @@ void processCommand(String cmd) {
 
   char action = cmd.charAt(0);
 
-  // ── Q: 查询所有舵机状态 ──
-  if (action == CMD_QUERY_ALL_SERVO) {
-    sendAllServoStatus();
-    return;
-  }
-
-  // ── E: 查询所有设备状态 (舵机+步进) ──
-  if (action == CMD_QUERY_EVERYTHING) {
-    sendEverythingStatus();
+  // ── E: 查询所有步进状态 ──
+  if (action == CMD_QUERY_ALL) {
+    sendAllStepperStatus();
     return;
   }
 
   // ── F: 停止所有步进 ──
-  if (action == CMD_STOP_ALL_STEPPERS) {
+  if (action == CMD_STOP_ALL) {
     for (int i = 0; i < STEPPER_COUNT; i++) {
       stepperRunning[i] = false;
       stepperDir[i] = 0;
@@ -258,7 +223,7 @@ void processCommand(String cmd) {
     return;
   }
 
-  // ── D: 批量操作 (全部归零/归位) — 同时归零舵机+步进 ──
+  // ── D: 批量归零 (所有步进) ──
   if (action == CMD_BATCH_HOME) {
     int firstComma = findComma(cmd, 1);
     if (firstComma == -1) {
@@ -270,7 +235,7 @@ void processCommand(String cmd) {
     return;
   }
 
-  // ── 解析通用三段/四段式: action,id,value[,speed] ──
+  // ── 解析通用四段式: action,id,value[,speed] ──
   int firstComma = findComma(cmd, 1);
   if (firstComma == -1) {
     Serial.println("ERR,02");
@@ -300,48 +265,7 @@ void processCommand(String cmd) {
     return;
   }
 
-  // 舵机命令
-  if (devId < 0 || devId >= SERVO_COUNT) {
-    Serial.println("ERR,03");
-    return;
-  }
-  executeSingleServo(devId, action, value);
-}
-
-// ── 执行单个舵机命令 ──
-
-void executeSingleServo(int servoId, char action, int value) {
-  int targetAngle = currentAngle[servoId];
-
-  switch (action) {
-    case CMD_REL_CW:
-      targetAngle = currentAngle[servoId] - value;
-      break;
-    case CMD_REL_CCW:
-      targetAngle = currentAngle[servoId] + value;
-      break;
-    case CMD_ABS:
-      targetAngle = value;
-      break;
-    case CMD_HOME:
-      targetAngle = 0;
-      break;
-    case CMD_STATUS:
-      sendSingleStatus(servoId);
-      return;
-    default:
-      Serial.println("ERR,04");
-      return;
-  }
-
-  targetAngle = constrain(targetAngle, SERVO_MIN, SERVO_MAX);
-  servos[servoId].write(targetAngle);
-  currentAngle[servoId] = targetAngle;
-
-  Serial.print("OK,");
-  Serial.print(servoId);
-  Serial.print(",");
-  Serial.println(targetAngle);
+  Serial.println("ERR,04");
 }
 
 // ── 执行步进命令 ──
@@ -394,47 +318,19 @@ void executeStepper(int id, char action, int value, int speed) {
   Serial.println(stepperAngle[id]);
 }
 
-// ── 批量操作 — 舵机 + 步进归零/归位 ──
+// ── 批量操作 — 所有步进归零/归位 ──
 
 void executeBatch(int angle) {
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    servos[i].write(angle);
-    currentAngle[i] = angle;
-  }
   for (int i = 0; i < STEPPER_COUNT; i++) {
     moveStepperTo(i, angle, 5);
   }
-  sendEverythingStatus();
+  sendAllStepperStatus();
 }
 
-// ── 发送状态 — 单舵机 / 单步进 / 全部 ──
+// ── 发送状态 ──
 
-void sendSingleStatus(int servoId) {
-  Serial.print("OK,");
-  Serial.print(servoId);
-  Serial.print(",");
-  Serial.println(currentAngle[servoId]);
-}
-
-void sendAllServoStatus() {
+void sendAllStepperStatus() {
   Serial.print("ALL,");
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    Serial.print(i);
-    Serial.print(":");
-    Serial.print(currentAngle[i]);
-    if (i < SERVO_COUNT - 1) Serial.print(",");
-  }
-  Serial.println();
-}
-
-void sendEverythingStatus() {
-  Serial.print("ALL,");
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    Serial.print(i);
-    Serial.print(":");
-    Serial.print(currentAngle[i]);
-    Serial.print(",");
-  }
   for (int i = 0; i < STEPPER_COUNT; i++) {
     Serial.print("S");
     Serial.print(i);

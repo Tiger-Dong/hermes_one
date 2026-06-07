@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-语音控制舵机 - 语音控制器 (使用 Whisper 离线语音识别)
+语音控制步进电机 - 语音控制器 (使用 Whisper 离线语音识别 + 拼音归一化)
 
 运行在 macOS 端，通过 USB 串口与 Arduino 通信。
-按钮触发 -> Whisper 录音识别 -> 解析指令 -> 串口控制舵机 -> TTS 语音反馈
+按钮触发 -> Whisper 录音识别 -> 拼音归一化 -> 模糊匹配解析 -> 串口控制步进 -> TTS 语音反馈
 
 使用:
     uv run voice_controller.py              # 正常模式（按钮触发）
@@ -36,16 +36,17 @@ import whisper
 import opencc
 
 from src.llm_parser import LLMCommandParser
+from src.pinyin_utils import StepperCommandMatcher, to_pinyin
 
 
-class ServoVoiceController:
-    """语音控制舵机控制器 - Whisper 离线语音识别"""
+class StepperVoiceController:
+    """语音控制步进电机控制器 - Whisper 离线语音识别 + 拼音归一化"""
 
     # 串口配置
     BAUDRATE = 115200
 
     # Whisper 配置
-    WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL_NAME", "medium")
+    WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL_NAME", "large")
     WHISPER_LANGUAGE = "zh"
 
     # 录音配置
@@ -58,6 +59,9 @@ class ServoVoiceController:
     SILENCE_THRESHOLD = 500
     SILENCE_DURATION = 1.5
     MAX_RECORDING = 20
+
+    # 步进命名配置（可修改）
+    STEPPER_NAMES = {0: "粗调", 1: "细调"}
 
     def __init__(
         self,
@@ -76,30 +80,38 @@ class ServoVoiceController:
         self.no_feedback = no_feedback
         self.one_shot = one_shot
         self.no_llm = no_llm
-        self.current_angle = 90
-        self.current_angles = {0: 90, 1: 90}  # 2 个舵机
-        self.stepper_angles = {0: 0, 1: 0}     # 2 个步进电机角度
-        self.stepper_speeds = {0: 5, 1: 5}     # 步进速度
-        self.stepper_running = {0: False, 1: False}  # 连续旋转状态
+
+        # 步进状态
+        self.stepper_angles = {0: 0, 1: 0}
+        self.stepper_speeds = {0: 5, 1: 5}
+        self.stepper_running = {0: False, 1: False}
+
         self.running = True
         self.serial_conn: Optional[serial.Serial] = None
         self.whisper_model = None
         self.t2s = opencc.OpenCC('t2s')
-        # 跳过 LLM 初始化当 no_llm=True
+
+        # 拼音指令匹配器
+        self.matcher = StepperCommandMatcher(self.STEPPER_NAMES)
+
+        # LLM 解析器
         if not self.no_llm:
-            self.llm_parser = LLMCommandParser()
+            self.llm_parser = LLMCommandParser(stepper_names=self.STEPPER_NAMES)
         else:
             self.llm_parser = None
+
+        # TTS
         if not self.no_feedback:
             self.tts = pyttsx3.init()
             self._setup_tts()
         else:
             self.tts = None
-        # 文本模式/文件模式不需要加载 Whisper 模型
+
+        # Whisper 模型（非文本模式）
         if not self.text_mode and not self.file_path:
             self._load_whisper_model()
 
-        # ─── 日志系统 ───
+        # 日志系统
         self.log_file: Optional[Path] = None
         self.log_entries: list[dict] = []
         self.command_seq = 0
@@ -129,6 +141,7 @@ class ServoVoiceController:
             "timestamp": datetime.now().isoformat(),
             "seq": self.command_seq,
             "raw_command": raw_command,
+            "pinyin": to_pinyin(raw_command),
             "parser_type": None,
             "parse_start_time": None,
             "parse_end_time": None,
@@ -253,10 +266,8 @@ class ServoVoiceController:
             return
         try:
             if platform.system() == "Darwin":
-                # macOS: 使用系统原生 say 命令，真正阻塞直到语音结束
                 subprocess.run(["say", text], check=True, timeout=30)
             else:
-                # 其他平台: fallback 到 pyttsx3
                 if self.tts is None:
                     return
                 self.tts.say(text)
@@ -292,7 +303,6 @@ class ServoVoiceController:
                 self._speak("系统启动完成")
             else:
                 print(f"⚠️ 非预期响应: '{resp}'")
-            # 同步 Arduino 实际状态（串口打开可能触发 DTR 复位）
             self._sync_arduino_state()
             return True
         except Exception as e:
@@ -305,71 +315,43 @@ class ServoVoiceController:
         if not self.serial_conn or not self.serial_conn.is_open:
             return
         try:
-            self.serial_conn.write(b'Q\n')
+            self.serial_conn.write(b'E\n')
             resp = self.serial_conn.readline().decode().strip()
             if resp.startswith("ALL,"):
                 self._parse_all_response(resp)
-                print(f"🔄 状态同步: servo={dict(self.current_angles)}")
+                print(f"🔄 状态同步: stepper={dict(self.stepper_angles)}")
         except Exception as e:
             print(f"⚠️ 状态同步失败: {e}")
 
-    def _send_command(self, cmd: str, servo_id: int = 0) -> Optional[int]:
-        """发送串口命令，返回新角度或 None
-
-        Args:
-            cmd: V2/V3 串口命令字符串 (如 'R,0,30' 或 'T,0,90,5')
-            servo_id: 设备 ID，用于解析响应 (作为后备使用)
-        """
-        serial_cmd = cmd
-
+    def _send_command(self, cmd: str, device_id: int = 0) -> Optional[int]:
+        """发送串口命令，返回新角度或 None"""
         if self.test_mode:
             parts = cmd.split(',')
             action = parts[0]
-            actual_id = int(parts[1]) if len(parts) >= 2 else servo_id
+            actual_id = int(parts[1]) if len(parts) >= 2 else device_id
             value = int(parts[2]) if len(parts) >= 3 else 0
             speed = int(parts[3]) if len(parts) >= 4 else 5
 
-            # ── 步进命令 (V3) ──
-            if action in ('T', 'U', 'V', 'W', 'X', 'C', 'Z'):
-                if action == 'T':
-                    self.stepper_angles[actual_id] = value % 360
-                elif action == 'U':
-                    self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] + value) % 360
-                elif action == 'V':
-                    self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] - value) % 360
-                elif action == 'W':
-                    self.stepper_angles[actual_id] = 0
-                elif action == 'X':
-                    # X direction: 1=CW, 2=CCW; keep 0 as backward-compatible stop
-                    speed = max(1, min(10, speed))
-                    if value in (1, 2):
-                        self.stepper_running[actual_id] = True
-                    elif value == 0:
-                        self.stepper_running[actual_id] = False
-                    else:
-                        return None
-                    self.stepper_speeds[actual_id] = speed
-                elif action == 'C':
-                    self.stepper_speeds[actual_id] = value
-                elif action == 'Z':
+            if action == 'T':
+                self.stepper_angles[actual_id] = value % 360
+            elif action == 'U':
+                self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] + value) % 360
+            elif action == 'V':
+                self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] - value) % 360
+            elif action == 'W':
+                self.stepper_angles[actual_id] = 0
+            elif action == 'X':
+                speed = max(1, min(10, speed))
+                if value in (1, 2):
+                    self.stepper_running[actual_id] = True
+                elif value == 0:
                     self.stepper_running[actual_id] = False
-                return self.stepper_angles[actual_id]
-
-            # ── 舵机命令 (V2) ──
-            if action == 'R':
-                self.current_angles[actual_id] -= value
-            elif action == 'L':
-                self.current_angles[actual_id] += value
-            elif action == 'A':
-                self.current_angles[actual_id] = value
-            elif action == 'H':
-                self.current_angles[actual_id] = 0
-            # S 命令: 查询状态，不修改角度
-
-            self.current_angles[actual_id] = max(0, min(180, self.current_angles[actual_id]))
-            if actual_id == 0:
-                self.current_angle = self.current_angles[0]
-            return self.current_angles[actual_id]
+                self.stepper_speeds[actual_id] = speed
+            elif action == 'C':
+                self.stepper_speeds[actual_id] = value
+            elif action == 'Z':
+                self.stepper_running[actual_id] = False
+            return self.stepper_angles[actual_id]
 
         if not self.serial_conn or not self.serial_conn.is_open:
             if not self._connect_serial():
@@ -377,23 +359,16 @@ class ServoVoiceController:
         if not self.serial_conn or not self.serial_conn.is_open:
             return None
         try:
-            self.serial_conn.write((serial_cmd + '\n').encode())
+            self.serial_conn.write((cmd + '\n').encode())
             resp = self.serial_conn.readline().decode().strip()
-            return self._parse_response(resp, servo_id)
+            return self._parse_response(resp, device_id)
         except Exception as e:
             print(f"❌ 通信失败: {e}")
             self.serial_conn = None
             return None
 
-    def _parse_response(self, resp: str, servo_id: int = 0) -> Optional[int]:
-        """解析 Arduino 响应 — V2 + V3
-
-        支持:
-        - V2:  OK,ID,angle  → 返回 angle
-        - V3:  OKS,ID,angle → 返回 angle (步进)
-        - ERR: ERR,code     → 返回当前角度
-        - ALL: ALL,0:a,1:b  → 更新所有角度，返回 None
-        """
+    def _parse_response(self, resp: str, device_id: int = 0) -> Optional[int]:
+        """解析 Arduino 响应"""
         if resp.startswith("ALL,"):
             self._parse_all_response(resp)
             return None
@@ -408,18 +383,16 @@ class ServoVoiceController:
             if len(parts) == 3:
                 return int(parts[2])
             print(f"⚠️ 非预期响应: '{resp}'")
-            return self.current_angles.get(servo_id, self.current_angle)
+            return self.stepper_angles.get(device_id, 0)
         elif resp.startswith("ERR,"):
             print(f"❌ 错误码: {resp}")
-            return self.current_angles.get(servo_id, self.current_angle)
+            return self.stepper_angles.get(device_id, 0)
         else:
             print(f"⚠️ 非预期响应: '{resp}'")
-            return self.current_angles.get(servo_id, self.current_angle)
+            return self.stepper_angles.get(device_id, 0)
 
     def _parse_all_response(self, resp: str):
-        """解析 ALL,0:angle,1:angle,S0:sa,S1:sb 批量状态
-        V3 扩展: 包含 S0/S1 步进状态
-        """
+        """解析 ALL,S0:a,S1:b 批量状态"""
         data = resp[4:]  # 去掉 'ALL,'
         for pair in data.split(","):
             if ':' not in pair:
@@ -428,24 +401,23 @@ class ServoVoiceController:
             if key.startswith('S'):
                 idx = int(key[1:])
                 self.stepper_angles[idx] = int(angle)
-            else:
-                idx = int(key)
-                self.current_angles[idx] = int(angle)
-                if idx == 0:
-                    self.current_angle = int(angle)
 
     def _send_batch_command(self, cmd: str) -> Optional[dict]:
-        """发送批量命令 (D/Q)，返回所有舵机角度字典或 None"""
+        """发送批量命令 (D/E/F)"""
         if self.test_mode:
             action = cmd.split(',')[0]
             if action == 'D':
                 value = int(cmd.split(',')[1]) if ',' in cmd else 0
                 for i in range(2):
-                    self.current_angles[i] = value
-                self.current_angle = self.current_angles[0]
-                return dict(self.current_angles)
-            elif action in ('Q', 'E'):
-                return dict(self.current_angles)
+                    self.stepper_angles[i] = value
+                    self.stepper_running[i] = False
+                return dict(self.stepper_angles)
+            elif action == 'E':
+                return dict(self.stepper_angles)
+            elif action == 'F':
+                for i in range(2):
+                    self.stepper_running[i] = False
+                return dict(self.stepper_angles)
             return None
 
         if not self.serial_conn or not self.serial_conn.is_open:
@@ -455,344 +427,30 @@ class ServoVoiceController:
             self.serial_conn.write((cmd + '\n').encode())
             resp = self.serial_conn.readline().decode().strip()
             self._parse_all_response(resp)
-            return dict(self.current_angles)
+            return dict(self.stepper_angles)
         except Exception as e:
             print(f"❌ 批量命令失败: {e}")
             self.serial_conn = None
             return None
 
-    # ─── 设备类型识别 — V3 步进 — ───
-
-    def _extract_device_type(self, text: str) -> str:
-        """识别设备类型: stepper / servo"""
-        if '步进' in text:
-            return 'stepper'
-        if '电机' in text and '舵机' not in text:
-            return 'stepper'
-        if '舵机' in text:
-            return 'servo'
-        return 'servo'  # 默认
-
-    def _extract_speed(self, text: str) -> Optional[int]:
-        """从文本中提取速度: 慢=2, 中=5, 快=8, 未提及=None"""
-        if '慢速' in text or text.endswith('慢'):
-            return 2
-        if '中速' in text or text.endswith('中'):
-            return 5
-        if '快速' in text or text.endswith('快'):
-            return 8
-        return None
-
-    def _extract_stepper_id(self, text: str) -> int:
-        """提取步进编号: 一/1→0, 二/2→1, 默认 0"""
-        cn_map = {'一': 0, '二': 1}
-        m = re.search(r'(一|二)号步进', text)
-        if m:
-            return cn_map[m.group(1)]
-        m = re.search(r'步进(一|二)号', text)
-        if m:
-            return cn_map[m.group(1)]
-        m = re.search(r'步进([1-2])', text)
-        if m:
-            return int(m.group(1)) - 1
-        m = re.search(r'([1-2])号步进', text)
-        if m:
-            return int(m.group(1)) - 1
-        return 0
-
-    # ─── 指令解析 — 舵机 — ───
-
-    def _extract_servo_id(self, text: str) -> Optional[int]:
-        """从文本中提取舵机编号
-
-        识别模式 (优先级从高到低):
-        - "舵机一号/舵机二号" → ID 0/1
-        - "舵机一/舵机二" → ID 0/1
-        - "舵机1/舵机2" → ID 0/1 (自动 -1)
-        - "一号/二号" → ID 0/1
-        - 未识别 → None (使用默认舵机 #0)
-        """
-        cn_num_map = {'一': 0, '二': 1, '两': 1}
-
-        # 模式 1: "舵机X号" (X 为中文数字) — 最高优先级
-        m = re.search(r'舵机(一|二|两)号', text)
-        if m:
-            return cn_num_map[m.group(1)]
-
-        # 模式 2: "舵机X" (X 为中文数字，无"号")
-        m = re.search(r'舵机(一|二|两)(?!号)', text)
-        if m:
-            return cn_num_map[m.group(1)]
-
-        # 模式 3: "舵机1/2"
-        m = re.search(r'舵机([1-2])', text)
-        if m:
-            return int(m.group(1)) - 1
-
-        # 模式 4: "X号" (无前缀)
-        m = re.search(r'(一|二|两)号', text)
-        if m:
-            return cn_num_map[m.group(1)]
-
-        return None
-
-    def _is_servo_mentioned(self, text: str) -> bool:
-        """文本中是否明确提及了舵机"""
-        return bool(re.search(r'舵机|[12一二][号度]', text))
-
-    def _cn_to_num(self, text: str) -> str:
-        """将中文数字转换为阿拉伯数字
-
-        支持复杂组合: 四十五(45), 一百二十(120), 九十(90)
-        """
-        cn_digits = {'零': 0, '一': 1, '二': 2, '三': 3, '四': 4,
-                     '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
-        cn_multipliers = {'十': 10, '百': 100, '千': 1000, '万': 10000, '亿': 100000000}
-
-        # 逐字符解析，将连续的数字部分转为数值
-        result = ""
-        current_num = 0  # 当前正在构建的数值
-        in_number = False  # 是否在数字序列中
-
-        i = 0
-        while i < len(text):
-            ch = text[i]
-
-            # 中文数字
-            if ch in cn_digits:
-                digit = cn_digits[ch]
-                if i + 1 < len(text) and text[i + 1] in cn_multipliers:
-                    mult = cn_multipliers[text[i + 1]]
-                    current_num += digit * mult
-                    i += 2
-                    in_number = True
-                    continue
-                else:
-                    current_num = current_num * 10 + digit
-                    i += 1
-                    in_number = True
-                    continue
-
-            # 阿拉伯数字
-            if ch.isdigit():
-                digit = int(ch)
-                if i + 1 < len(text) and text[i + 1] in cn_multipliers:
-                    mult = cn_multipliers[text[i + 1]]
-                    current_num += digit * mult
-                    i += 2
-                    in_number = True
-                    continue
-                else:
-                    current_num = current_num * 10 + digit
-                    i += 1
-                    in_number = True
-                    continue
-
-            # 乘数（前面没数字的情况，如"十"=10）
-            if ch in cn_multipliers:
-                current_num += cn_multipliers[ch]
-                i += 1
-                in_number = True
-                continue
-
-            # 非数字字符 — 如果前面有数值，先输出
-            if in_number:
-                result += str(current_num)
-                current_num = 0
-                in_number = False
-
-            result += ch
-            i += 1
-
-        # 末尾的数值
-        if in_number:
-            result += str(current_num)
-
-        return result
-
-    def _extract_angle(self, text: str, servo_id: Optional[int]) -> int:
-        """从文本中提取角度数字
-
-        当指定了舵机编号时，排除舵机编号相关表达，
-        取剩余数字中的第一个作为角度。
-        """
-        if servo_id is not None:
-            # 清理所有可能的舵机编号表达，避免误取
-            cleaned = re.sub(r'舵机[1-2一二两]', '', text)
-            cleaned = re.sub(r'[1-2一二两]号', '', cleaned)
-            # 先转换中文数字
-            cleaned = self._cn_to_num(cleaned)
-            numbers = re.findall(r'\d+', cleaned)
-        else:
-            # 转换中文数字
-            cleaned = self._cn_to_num(text)
-            numbers = re.findall(r'\d+', cleaned)
-        return int(numbers[0]) if numbers else 0
-
-    def _servo_id_to_cn(self, servo_id: int) -> str:
-        """舵机 ID 转中文名称: 0→一, 1→二"""
-        names = ['一', '二']
-        if 0 <= servo_id < len(names):
-            return names[servo_id]
-        return str(servo_id)
+    # ─── 指令解析 ───
 
     def _parse_command(self, text: str) -> Optional[tuple]:
         """解析语音/文本指令，返回 (cmd, desc, device_id, device_type, speed)
 
-        device_id: -1 表示批量, 0/1 表示单机
-        device_type: 'servo' | 'stepper' | 'batch'
-        speed: int | None (步进速度，舵机始终为 None)
+        使用拼音归一化 + 模糊匹配，支持同音字容错。
         """
-        text = re.sub(r'[，。？！、；：''"" ]+', ' ', text.lower().strip())
-        text = re.sub(r'\s+', ' ', text)
         print(f"   [解析] '{text}'")
+        return self.matcher.match(text)
 
-        # ── 批量指令 (最高优先级) ──
-        if any(kw in text for kw in ['全部归零', '所有归零', '全部回零', '所有回零']):
-            return ('D,0', '所有设备已归零', -1, 'batch', None)
-        if any(kw in text for kw in ['全部归位', '所有归位', '全部复位', '所有复位']):
-            return ('D,90', '所有设备归位', -1, 'batch', None)
-        if any(kw in text for kw in ['汇报状态', '所有状态', '全部状态']):
-            return ('E', '查询所有设备状态', -1, 'batch', None)
-        if '所有停止' in text:
-            return ('F', '所有步进已停止', -1, 'batch', None)
-        if '舵机状态' in text or text == '状态':
-            return ('Q', '查询舵机状态', -1, 'batch', None)
-
-        # ── 确定设备类型 ──
-        device_type = self._extract_device_type(text)
-
-        # ── 步进指令 ──
-        if device_type == 'stepper':
-            sid = self._extract_stepper_id(text)
-            speed = self._extract_speed(text) or 5
-            cn = self._servo_id_to_cn(sid)
-            has_explicit_id = bool(re.search(r'[1一][号度]|[2二][号度]', text))
-            prefix = f'{cn}号步进' if sid > 0 or has_explicit_id else '步进'
-            spd_name = {2: '慢速', 5: '中速', 8: '快速'}.get(speed, '')
-
-            if any(kw in text for kw in ['归零', '回零', '复位', '重置']):
-                return (f'W,{sid},0', f'{prefix}已归零', sid, 'stepper', None)
-
-            if '停止' in text:
-                return (f'Z,{sid},0', f'{prefix}已停止', sid, 'stepper', None)
-
-            # 提取角度数字（供后续多个分支复用）
-            cleaned = re.sub(r'步进[1-2一二]|步进', '', text)
-            cleaned = re.sub(r'[1-2一二]号步进|[1-2一二]号', '', cleaned)
-            # 转换中文数字
-            cleaned = self._cn_to_num(cleaned)
-            numbers = re.findall(r'\d+', cleaned)
-            angle = int(numbers[0]) if numbers else 0
-
-            # 连续旋转（不含具体角度）
-            if any(kw in text for kw in ['连续旋转', '一直转', '连续转', '不停']):
-                desc = f'{prefix}快速连续旋转' if speed == 8 else f'{prefix}开始连续旋转'
-                return (f'X,{sid},1,{speed}', desc, sid, 'stepper', speed)
-
-            # 正转/反转：含角度时作为相对角度转动，不含角度时作为连续旋转
-            if '正转' in text:
-                if angle > 0:
-                    desc = f'{prefix}顺时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
-                    return (f'U,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
-                desc = f'{prefix}快速正转' if speed == 8 else f'{prefix}开始正转'
-                return (f'X,{sid},1,{speed}', desc, sid, 'stepper', speed)
-
-            if '反转' in text:
-                if angle > 0:
-                    desc = f'{prefix}逆时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
-                    return (f'V,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
-                desc = f'{prefix}快速反转' if speed == 8 else f'{prefix}开始反转'
-                return (f'X,{sid},2,{speed}', desc, sid, 'stepper', speed)
-
-            # 单独设速: 文本以速度词结尾 且 不含角度动作词
-            has_angle_kw = any(kw in text for kw in ['转到', '调到', '设置', '定位', '顺时针', '向右', '逆时针', '向左'])
-            if not has_angle_kw and (text.endswith(('慢', '中', '快')) or text.endswith(('慢速', '中速', '快速'))):
-                return (f'C,{sid},{speed}', f'{prefix}速度已设为{spd_name}', sid, 'stepper', speed)
-
-            if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-                desc = f'{prefix}顺时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
-                return (f'U,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
-            if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-                desc = f'{prefix}逆时针转动 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
-                return (f'V,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
-            if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-                desc = f'{prefix}已转到 {angle} 度' + (f'({spd_name})' if speed != 5 else '')
-                return (f'T,{sid},{angle},{speed}', desc, sid, 'stepper', speed)
-
-            return None
-
-        # ── 舵机指令 ──
-        servo_id = self._extract_servo_id(text)
-        if servo_id is None:
-            servo_id = 0
-
-        if any(kw in text for kw in ['归零', '回零', '复位', '重置']):
-            desc = f'{self._servo_id_to_cn(servo_id)}号舵机归零' if servo_id > 0 else '归零'
-            return (f'H,{servo_id},0', desc, servo_id, 'servo', None)
-
-        if any(kw in text for kw in ['中间', '中间位置']):
-            desc = f'{self._servo_id_to_cn(servo_id)}号舵机转到 90 度' if servo_id > 0 else '转到 90 度'
-            return (f'A,{servo_id},90', desc, servo_id, 'servo', None)
-
-        angle = self._extract_angle(text, servo_id)
-        servo_mentioned = self._is_servo_mentioned(text)
-
-        if servo_mentioned or servo_id > 0:
-            servo_name = f'{self._servo_id_to_cn(servo_id)}号舵机' if servo_id > 0 else '一号舵机'
-            if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-                return (f'R,{servo_id},{angle}', f'{servo_name}顺时针转动 {angle} 度', servo_id, 'servo', None)
-            if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-                return (f'L,{servo_id},{angle}', f'{servo_name}逆时针转动 {angle} 度', servo_id, 'servo', None)
-            if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-                return (f'A,{servo_id},{angle}', f'{servo_name}转到 {angle} 度', servo_id, 'servo', None)
-        else:
-            if any(kw in text for kw in ['顺时针', '向右', '右转', '往右']):
-                return (f'R,0,{angle}', f'顺时针转动 {angle} 度', 0, 'servo', None)
-            if any(kw in text for kw in ['逆时针', '向左', '左转', '往左']):
-                return (f'L,0,{angle}', f'逆时针转动 {angle} 度', 0, 'servo', None)
-            if any(kw in text for kw in ['转到', '调到', '设置', '定位']):
-                return (f'A,0,{angle}', f'转到 {angle} 度', 0, 'servo', None)
-            numbers = re.findall(r'\d+', text)
-            if numbers and len(text.replace(' ', '')) <= 5:
-                return (f'A,0,{angle}', f'转到 {angle} 度', 0, 'servo', None)
-
-        return None
-
-    def _warn_if_angle_clamped(self, cmd_str: str, servo_id: int, entry: dict):
-        """检查指令是否会导致角度越界，若越界则 TTS 提示并记录到日志"""
-        if servo_id < 0 or servo_id not in self.current_angles:
-            return
-        parts = cmd_str.split(',')
-        if len(parts) < 3:
-            return
-        action = parts[0]
-        try:
-            value = int(parts[2])
-        except ValueError:
-            return
-
-        current = self.current_angles[servo_id]
-        if action == 'R':
-            target = current - value
-        elif action == 'L':
-            target = current + value
-        elif action == 'A':
-            target = value
-        else:
-            return
-
-        if target < 0:
-            self._speak_and_log(entry, "目标角度超出范围，已限制到 0 度")
-        elif target > 180:
-            self._speak_and_log(entry, "目标角度超出范围，已限制到 180 度")
+    # ─── 指令处理 ───
 
     def _process_input(self, text: str):
         """统一的指令处理入口（语音和文本共用）—— 先 Regex，失败再 LLM"""
         entry = self._new_log_entry(text)
         self._speak_and_log(entry, f"收到指令: {text}")
 
-        # --- Phase 1: 先走现有正则解析 ---
+        # --- Phase 1: 拼音模糊匹配 ---
         entry["parse_start_time"] = time.time()
         try:
             cmd = self._parse_command(text)
@@ -854,7 +512,7 @@ class ServoVoiceController:
         self._write_log(entry)
 
     def _execute_parsed_command(self, cmd, entry: dict):
-        """执行已解析的命令元组 (cmd_str, msg, device_id, device_type, speed) —— 带日志记录"""
+        """执行已解析的命令元组 (cmd_str, msg, device_id, device_type, speed)"""
         cmd_str, msg, device_id, device_type, speed = cmd
         print(f"🔧 执行: {cmd_str} (设备={device_id}, 类型={device_type})")
 
@@ -866,7 +524,6 @@ class ServoVoiceController:
         arduino_start = time.time()
 
         if device_type == 'batch':
-            # 批量指令 — V3 扩展为所有设备
             entry["arduino_sent"] = cmd_str
             if cmd_str.startswith('D'):
                 angles = self._send_batch_command(cmd_str)
@@ -883,11 +540,9 @@ class ServoVoiceController:
             elif cmd_str == 'E':
                 angles = self._send_batch_command('E')
                 if angles is not None:
-                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
-                    for i in range(2):
-                        parts.append(f'步进{i}:{self.stepper_angles[i]}度')
+                    parts = [f'{self.STEPPER_NAMES[i]}:{self.stepper_angles[i]}度' for i in range(2)]
                     entry["arduino_success"] = True
-                    self._speak_and_log(entry, f"{msg}：{'，'.join(parts)}")
+                    self._speak_and_log(entry, f"{msg}：{', '.join(parts)}")
                 else:
                     entry["arduino_success"] = False
                     entry["arduino_error"] = "查询失败"
@@ -905,37 +560,14 @@ class ServoVoiceController:
             else:
                 angles = self._send_batch_command(cmd_str)
                 if angles is not None:
-                    parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
-                    if 'D' in cmd_str.split(',')[0]:
-                        entry["arduino_success"] = True
-                        self._speak_and_log(entry, msg)
-                    else:
-                        entry["arduino_success"] = True
-                        self._speak_and_log(entry, f"{msg}：{'，'.join(parts)}")
+                    entry["arduino_success"] = True
+                    self._speak_and_log(entry, msg)
                 else:
                     entry["arduino_success"] = False
                     entry["arduino_error"] = "批量命令失败"
                     self._speak_and_log(entry, "执行失败")
 
-        elif device_type == 'servo':
-            # 单舵机指令 — 先检查越界
-            self._warn_if_angle_clamped(cmd_str, device_id, entry)
-            entry["arduino_sent"] = cmd_str
-            new_angle = self._send_command(cmd_str, device_id)
-            if new_angle is not None:
-                self.current_angles[device_id] = new_angle
-                if device_id == 0:
-                    self.current_angle = new_angle
-                entry["arduino_success"] = True
-                entry["arduino_response"] = f"OK,{device_id},{new_angle}"
-                self._speak_and_log(entry, f"{msg}，当前角度 {new_angle} 度")
-            else:
-                entry["arduino_success"] = False
-                entry["arduino_error"] = "舵机命令执行失败"
-                self._speak_and_log(entry, "执行失败")
-
         elif device_type == 'stepper':
-            # V3: 步进指令 — 实际发送并更新状态
             entry["arduino_sent"] = cmd_str
             new_angle = self._send_command(cmd_str, device_id)
             if new_angle is not None:
@@ -957,7 +589,6 @@ class ServoVoiceController:
                 entry["arduino_error"] = "步进命令执行失败"
                 self._speak_and_log(entry, "执行失败")
 
-        # E2E: 输出 JSON 状态
         if self.status_json:
             self._print_status_json()
 
@@ -965,9 +596,7 @@ class ServoVoiceController:
 
     def _print_status_json(self):
         """输出当前所有设备状态为 JSON"""
-        import json
         status = {
-            "servo_angles": dict(self.current_angles),
             "stepper_angles": dict(self.stepper_angles),
             "stepper_running": dict(self.stepper_running),
             "stepper_speeds": dict(self.stepper_speeds),
@@ -1004,7 +633,7 @@ class ServoVoiceController:
     def _init_connection(self, mode_name: str):
         """通用初始化：打印标题 + 连接串口"""
         print("=" * 50)
-        print(f"  语音控制舵机 - {mode_name}")
+        print(f"  语音控制步进电机 - {mode_name}")
         print("=" * 50)
         if not self.test_mode and not self._connect_serial():
             print("❌ 无法连接 Arduino，退出")
@@ -1027,14 +656,13 @@ class ServoVoiceController:
 
     def run_text(self):
         """文本测试模式"""
-        import sys
         self._init_connection("文本测试模式")
         print("\n⌨️ 输入指令，Ctrl+C 退出\n", flush=True)
 
         while self.running:
             print("🎤 指令: ", end="", flush=True)
             line = sys.stdin.readline()
-            if not line:  # EOF
+            if not line:
                 break
             text = line.strip()
             if text:
@@ -1063,11 +691,10 @@ class ServoVoiceController:
         self._process_input(text)
 
     def run_file(self):
-        """文件批处理模式：读取文本文件，逐行执行命令"""
+        """文件批处理模式"""
         self._init_connection("文件批处理模式")
         print(f"\n📄 读取命令文件: {self.file_path}\n", flush=True)
 
-        # 读取文件
         try:
             with open(self.file_path, 'r', encoding='utf-8') as f:
                 lines = f.readlines()
@@ -1075,7 +702,6 @@ class ServoVoiceController:
             print(f"❌ 无法读取文件: {e}")
             sys.exit(1)
 
-        # 过滤空行和注释行
         commands = []
         for i, line in enumerate(lines, 1):
             stripped = line.strip()
@@ -1086,7 +712,6 @@ class ServoVoiceController:
         print(f"📋 共 {len(commands)} 条命令待执行\n")
         self._speak(f"开始执行 {len(commands)} 条命令")
 
-        # 逐行执行
         for line_num, text in commands:
             if not self.running:
                 print("⏹ 用户中断")
@@ -1095,9 +720,8 @@ class ServoVoiceController:
             print(f"[{line_num}/{len(commands)}] {text}")
             print(f"{'─' * 40}")
             self._process_input(text)
-            time.sleep(0.1)  # 命令间短暂间隔（TTS 已在 _speak 中留缓冲）
+            time.sleep(0.1)
 
-        # 执行完毕，输出报告
         print(f"\n{'=' * 50}")
         print("📊 批处理执行完毕")
         print(f"{'=' * 50}")
@@ -1110,7 +734,6 @@ class ServoVoiceController:
             print("⚠️ 无日志文件，无法生成报告")
             return
 
-        # 读取所有日志条目
         entries = []
         try:
             with open(self.log_file, 'r', encoding='utf-8') as f:
@@ -1126,7 +749,6 @@ class ServoVoiceController:
             print("⚠️ 日志为空")
             return
 
-        # 统计计算
         total = len(entries)
         llm_entries = [e for e in entries if e.get("parser_type") == "llm"]
         regex_entries = [e for e in entries if e.get("parser_type") == "regex"]
@@ -1152,7 +774,6 @@ class ServoVoiceController:
 
         total_time = time.time() - self.session_start_time
 
-        # 终端输出报告
         print("\n📈 执行统计报告")
         print(f"{'─' * 40}")
         print(f"  总命令数:        {total}")
@@ -1172,11 +793,9 @@ class ServoVoiceController:
         print(f"  Arduino 成功率:  {arduino_success_rate*100:.1f}% ({arduino_success}/{len(arduino_entries)})")
         print(f"{'─' * 40}")
 
-        # TTS 播报摘要
         summary = f"共执行 {total} 条命令，解析成功率 {(1-overall_error_rate)*100:.0f}%，Arduino 成功率 {arduino_success_rate*100:.0f}%"
         self._speak(summary)
 
-        # 保存报告为 JSON
         report = {
             "timestamp": datetime.now().isoformat(),
             "log_file": str(self.log_file),
@@ -1219,7 +838,7 @@ class ServoVoiceController:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="语音控制舵机")
+    parser = argparse.ArgumentParser(description="语音控制步进电机")
     parser.add_argument('--text', action='store_true', help='文本输入模式')
     parser.add_argument('--test', action='store_true', help='测试模式')
     parser.add_argument('--continuous', action='store_true', help='连续监听模式')
@@ -1230,7 +849,7 @@ def main():
     parser.add_argument('--no-llm', action='store_true', help='E2E: 禁用 LLM 解析，仅使用正则解析')
     args = parser.parse_args()
 
-    controller = ServoVoiceController(
+    controller = StepperVoiceController(
         test_mode=args.test,
         text_mode=args.text,
         file_path=args.file,
