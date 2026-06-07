@@ -21,6 +21,8 @@ import tempfile
 import wave
 import re
 import json
+import subprocess
+import platform
 from datetime import datetime
 from typing import Optional
 from pathlib import Path
@@ -242,15 +244,24 @@ class ServoVoiceController:
     # ─── TTS ───
 
     def _speak(self, text: str):
-        """TTS 播报 — 确保每次朗读完整结束后再返回"""
+        """TTS 播报 — 确保每次朗读完整结束后再返回
+
+        macOS 上使用原生 `say` 命令（完全阻塞），跨平台 fallback 到 pyttsx3。
+        """
         print(f"🔊 {text}")
-        if self.no_feedback or self.tts is None:
+        if self.no_feedback:
             return
         try:
-            self.tts.say(text)
-            self.tts.runAndWait()
-            # 给音频输出留小段缓冲，避免被下一条命令截断
-            time.sleep(0.3)
+            if platform.system() == "Darwin":
+                # macOS: 使用系统原生 say 命令，真正阻塞直到语音结束
+                subprocess.run(["say", text], check=True, timeout=30)
+            else:
+                # 其他平台: fallback 到 pyttsx3
+                if self.tts is None:
+                    return
+                self.tts.say(text)
+                self.tts.runAndWait()
+                time.sleep(0.3)
         except Exception as e:
             print(f"⚠️ TTS 失败: {e}")
 

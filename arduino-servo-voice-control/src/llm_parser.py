@@ -38,6 +38,16 @@ Start your response with { and end with }. Nothing before or after the JSON.
 - Format: servo uses "action,id,value"; stepper uses "action,id,value,speed" (except W,C,Z)
 - For X, the "value" field is the direction code, not an angle
 
+## CRITICAL DISTINCTION: Speed Setting vs Position/Rotation
+When the user says ONLY speed-related words like "慢速" / "中速" / "快速" without ANY angle or direction words:
+- This means "set speed" (action=C), NOT "go to position" or "rotate".
+- Examples of pure speed commands: "步进慢速" / "一号步进慢速" / "慢速" / "中速" / "快速" / "加速" / "减速"
+- For action=C, the "value" field is the speed number (2=慢, 5=中, 8=快).
+- The user is setting the motor's running speed, NOT commanding it to move to a position.
+
+When the user mentions angles or directions like "转到" / "正转" / "反转" / "顺时针" / "逆时针" / "旋转" / "XX度" / "回零":
+- These are position or rotation commands (T, U, V, W, X), NOT speed settings.
+
 ## CRITICAL: Speech Recognition Errors — Be EXTREMELY Tolerant
 
 The input is from Whisper speech-to-text and VERY likely contains errors.
@@ -50,7 +60,7 @@ Device reference errors: "1号"/"一号"/"1" all mean device_id=0; "2号"/"二�
 - "逆时针" → "即时针", "议时针", "类时针"
 - "正转" → "证转", "征转", "整转", "正钻", "蒸转"
 - "反转" → "返转", "翻转", "贩转"
-- "归零" → "国会", "归灵", "龟零"
+- "回零" → "国会", "归灵", "龟零"
 - "停止" → "庭止", "停只", "廷指", "亭止"
 - "连续" → "连需", "莲续", "涟续"
 - "旋转" → "选转", "玄转", "悬转"
@@ -63,7 +73,7 @@ Examples (garbled → correct interpretation):
 - "不近连续玄转" → "步进连续旋转"
 - "1号步进正钻" → stepper device_id=0 正转(CW)
 - "一号报进停止" → stepper device_id=0 停止
-- "国灵" → "归零"
+- "国灵" → "回零"
 
 ALWAYS interpret phonetically similar text as a valid command when possible.
 Only return understood=false when the text is completely random with no recognizable pattern.
@@ -82,6 +92,8 @@ When truly nonsensical:
 - BE EXTREMELY TOLERANT of speech errors — prefer interpreting over rejecting.
 - Default device_id is 0 when not specified. Speed: 慢=2, 中=5, 快=8. Default 5.
 - For X: value=1 for CW, value=2 for CCW. For batch (D,E,F): device_id=-1, device_type="batch".
+- "步进慢速" → action="C", value=2; "步进中速" → action="C", value=5; "步进快速" → action="C", value=8.
+- "慢速" / "中速" / "快速" by itself means set current device speed (action=C).
 """
 
     def __init__(
