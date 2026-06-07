@@ -788,39 +788,11 @@ class ServoVoiceController:
             self._speak_and_log(entry, "目标角度超出范围，已限制到 180 度")
 
     def _process_input(self, text: str):
-        """统一的指令处理入口（语音和文本共用）—— 带日志记录"""
-        print(f"📝 识别结果: {text}", flush=True)
-
-        # 创建日志条目
+        """统一的指令处理入口（语音和文本共用）—— 先 Regex，失败再 LLM"""
         entry = self._new_log_entry(text)
-        self._speak_and_log(entry, f"正在执行: {text}")
+        self._speak_and_log(entry, f"收到指令: {text}")
 
-        # --- Phase 1: 尝试 LLM 解析 ---
-        if not self.no_llm and self.llm_parser and self.llm_parser.available:
-            entry["parse_start_time"] = time.time()
-            try:
-                llm_results = self.llm_parser.parse(text)
-                entry["parse_end_time"] = time.time()
-                entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
-
-                if llm_results:
-                    print(f"🤖 LLM 解析成功，共 {len(llm_results)} 条命令", flush=True)
-                    entry["parser_type"] = "llm"
-                    entry["parse_success"] = True
-                    for cmd in llm_results:
-                        self._execute_parsed_command(cmd, entry)
-                    self._write_log(entry)
-                    return
-                else:
-                    print("🤖 LLM 无法解析，fallback 到正则...", flush=True)
-                    entry["parse_error"] = "LLM 无法解析"
-            except Exception as e:
-                entry["parse_end_time"] = time.time()
-                entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
-                print(f"⚠️ LLM 解析异常: {e}, fallback...", flush=True)
-                entry["parse_error"] = f"LLM 异常: {e}"
-
-        # --- Phase 2: Fallback 到现有正则解析 ---
+        # --- Phase 1: 先走现有正则解析 ---
         entry["parse_start_time"] = time.time()
         try:
             cmd = self._parse_command(text)
@@ -835,19 +807,50 @@ class ServoVoiceController:
                 entry["device_id"] = cmd[2]
                 entry["device_type"] = cmd[3]
                 self._execute_parsed_command(cmd, entry)
+                self._write_log(entry)
+                return
             else:
                 entry["parser_type"] = "regex"
                 entry["parse_success"] = False
-                entry["parse_error"] = entry.get("parse_error") or "RegEx 无法解析"
-                self._speak_and_log(entry, f"无法理解命令: {text}")
+                entry["parse_error"] = "RegEx 无法解析"
+                print("🤖 RegEx 无法解析，尝试 LLM...", flush=True)
         except Exception as e:
             entry["parse_end_time"] = time.time()
             entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
             entry["parser_type"] = "regex"
             entry["parse_success"] = False
             entry["parse_error"] = f"RegEx 异常: {e}"
-            self._speak_and_log(entry, f"解析出错: {text}")
+            print(f"⚠️ RegEx 解析异常: {e}, 尝试 LLM...", flush=True)
 
+        # --- Phase 2: Regex 失败后尝试 LLM ---
+        if not self.no_llm and self.llm_parser and self.llm_parser.available:
+            entry["parse_start_time"] = time.time()
+            try:
+                llm_results = self.llm_parser.parse(text)
+                entry["parse_end_time"] = time.time()
+                entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
+
+                if llm_results:
+                    print(f"🤖 LLM 解析成功，共 {len(llm_results)} 条命令", flush=True)
+                    entry["parser_type"] = "llm"
+                    entry["parse_success"] = True
+                    entry["parse_error"] = None
+                    for cmd in llm_results:
+                        self._execute_parsed_command(cmd, entry)
+                    self._write_log(entry)
+                    return
+                else:
+                    entry["parser_type"] = "llm"
+                    entry["parse_success"] = False
+                    entry["parse_error"] = "LLM 无法解析"
+            except Exception as e:
+                entry["parse_end_time"] = time.time()
+                entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
+                entry["parser_type"] = "llm"
+                entry["parse_success"] = False
+                entry["parse_error"] = f"LLM 异常: {e}"
+
+        self._speak_and_log(entry, f"无法理解命令: {text}")
         self._write_log(entry)
 
     def _execute_parsed_command(self, cmd, entry: dict):
