@@ -5,6 +5,8 @@
 - "不禁归零" 与 "步进归零" 拼音相同 (bu jin gui ling)
 - "部近玄转" 与 "步进旋转" 拼音相同 (bu jin xuan zhuan)
 - 同音字替换在拼音层完全消失
+
+命名配置由 voice_controller.py 传入，本模块不定义默认名称。
 """
 
 import re
@@ -115,13 +117,8 @@ class StepperCommandMatcher:
     """
     步进电机指令模糊匹配器。
 
-    支持可配置的设备命名，默认：
-        0 号 = "一号" / "粗调"
-        1 号 = "二号" / "细调"
+    支持可配置的设备命名，命名由外部传入，本类不再内置默认值。
     """
-
-    # 可配置：设备显示名称
-    STEPPER_NAMES = {0: "粗调", 1: "细调"}
 
     # 命令模式：(拼音关键词, action, 需要角度, 需要速度, 默认值)
     PATTERNS = [
@@ -171,11 +168,15 @@ class StepperCommandMatcher:
         "kuai su": 8,
     }
 
-    def __init__(self, stepper_names: Optional[dict] = None):
-        if stepper_names:
-            self.stepper_names = stepper_names
-        else:
-            self.stepper_names = dict(self.STEPPER_NAMES)
+    def __init__(self, stepper_names: dict):
+        """
+        Args:
+            stepper_names: 步进命名映射，如 {0: "粗调", 1: "细调"}
+                           必须传入，不再内置默认值。
+        """
+        if not stepper_names:
+            raise ValueError("stepper_names 不能为空，请从 voice_controller.STEPPER_NAMES 传入")
+        self.stepper_names = dict(stepper_names)
 
         # 预计算名称的拼音，用于快速匹配
         self._name_pinyins = {}

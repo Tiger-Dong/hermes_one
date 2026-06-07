@@ -20,7 +20,7 @@ class LLMCommandParser:
     WARMUP_TIMEOUT = 30  # seconds
     REQUEST_TIMEOUT = 30  # seconds
 
-    # 默认步进命名
+    # 默认步进命名（仅作为 fallback，优先使用外部传入）
     DEFAULT_STEPPER_NAMES = {0: "粗调", 1: "细调"}
 
     def __init__(
@@ -40,8 +40,8 @@ class LLMCommandParser:
 
     def _build_system_prompt(self) -> str:
         """根据当前步进命名动态生成 SYSTEM_PROMPT"""
-        n0 = self.stepper_names.get(0, "粗调")
-        n1 = self.stepper_names.get(1, "细调")
+        n0 = self.stepper_names.get(0, "一号")
+        n1 = self.stepper_names.get(1, "二号")
 
         return f"""You are a command parser for an Arduino stepper motor control system.
 Output ONLY a raw JSON object. ABSOLUTELY NO other text, no thinking, no explanation.
