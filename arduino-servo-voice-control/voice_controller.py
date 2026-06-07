@@ -20,7 +20,10 @@ import argparse
 import tempfile
 import wave
 import re
+import json
+from datetime import datetime
 from typing import Optional
+from pathlib import Path
 
 import numpy as np
 import pyaudio
@@ -62,9 +65,11 @@ class ServoVoiceController:
         one_shot: bool = False,
         no_llm: bool = False,
         text_mode: bool = False,
+        file_path: Optional[str] = None,
     ):
         self.test_mode = test_mode
         self.text_mode = text_mode
+        self.file_path = file_path
         self.status_json = status_json
         self.no_feedback = no_feedback
         self.one_shot = one_shot
@@ -88,9 +93,16 @@ class ServoVoiceController:
             self._setup_tts()
         else:
             self.tts = None
-        # 文本模式不需要加载 Whisper 模型
-        if not self.text_mode:
+        # 文本模式/文件模式不需要加载 Whisper 模型
+        if not self.text_mode and not self.file_path:
             self._load_whisper_model()
+
+        # ─── 日志系统 ───
+        self.log_file: Optional[Path] = None
+        self.log_entries: list[dict] = []
+        self.command_seq = 0
+        self.session_start_time = time.time()
+        self._init_logging()
 
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -98,6 +110,54 @@ class ServoVoiceController:
     def _signal_handler(self, signum, frame):
         self.running = False
 
+    # ─── 日志系统 ───
+
+    def _init_logging(self):
+        """初始化日志系统，创建日志文件"""
+        logs_dir = Path("logs")
+        logs_dir.mkdir(exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.log_file = logs_dir / f"voice_controller_{timestamp}.jsonl"
+        print(f"📝 日志文件: {self.log_file}")
+
+    def _new_log_entry(self, raw_command: str) -> dict:
+        """创建新的日志条目"""
+        self.command_seq += 1
+        return {
+            "timestamp": datetime.now().isoformat(),
+            "seq": self.command_seq,
+            "raw_command": raw_command,
+            "parser_type": None,
+            "parse_start_time": None,
+            "parse_end_time": None,
+            "parse_duration_ms": None,
+            "parsed_command": None,
+            "parsed_desc": None,
+            "device_id": None,
+            "device_type": None,
+            "parse_success": False,
+            "parse_error": None,
+            "arduino_sent": None,
+            "arduino_response": None,
+            "arduino_success": None,
+            "arduino_error": None,
+            "tts_messages": [],
+        }
+
+    def _write_log(self, entry: dict):
+        """将日志条目写入文件"""
+        try:
+            with open(self.log_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except Exception as e:
+            print(f"⚠️ 日志写入失败: {e}")
+
+    def _speak_and_log(self, entry: dict, text: str):
+        """TTS 播报并记录到日志"""
+        entry["tts_messages"].append(text)
+        self._speak(text)
+
+    # ─── TTS ───
     def _setup_tts(self):
         if self.tts is None:
             return
@@ -714,95 +774,155 @@ class ServoVoiceController:
             self._speak("目标角度超出范围，已限制到 180 度")
 
     def _process_input(self, text: str):
-        """统一的指令处理入口（语音和文本共用）"""
+        """统一的指令处理入口（语音和文本共用）—— 带日志记录"""
         print(f"📝 识别结果: {text}", flush=True)
+
+        # 创建日志条目
+        entry = self._new_log_entry(text)
+        self._speak_and_log(entry, f"正在执行: {text}")
 
         # --- Phase 1: 尝试 LLM 解析 ---
         if not self.no_llm and self.llm_parser and self.llm_parser.available:
+            entry["parse_start_time"] = time.time()
             try:
                 llm_results = self.llm_parser.parse(text)
+                entry["parse_end_time"] = time.time()
+                entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
+
                 if llm_results:
                     print(f"🤖 LLM 解析成功，共 {len(llm_results)} 条命令", flush=True)
+                    entry["parser_type"] = "llm"
+                    entry["parse_success"] = True
                     for cmd in llm_results:
-                        self._execute_parsed_command(cmd)
+                        self._execute_parsed_command(cmd, entry)
+                    self._write_log(entry)
                     return
                 else:
                     print("🤖 LLM 无法解析，fallback 到正则...", flush=True)
+                    entry["parse_error"] = "LLM 无法解析"
             except Exception as e:
+                entry["parse_end_time"] = time.time()
+                entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
                 print(f"⚠️ LLM 解析异常: {e}, fallback...", flush=True)
+                entry["parse_error"] = f"LLM 异常: {e}"
 
         # --- Phase 2: Fallback 到现有正则解析 ---
-        cmd = self._parse_command(text)
-        if cmd:
-            self._execute_parsed_command(cmd)
-        else:
-            self._speak(f"听到：{text}，但无法理解")
+        entry["parse_start_time"] = time.time()
+        try:
+            cmd = self._parse_command(text)
+            entry["parse_end_time"] = time.time()
+            entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
 
-    def _execute_parsed_command(self, cmd):
-        """执行已解析的命令元组 (cmd_str, msg, device_id, device_type, speed)"""
+            if cmd:
+                entry["parser_type"] = "regex"
+                entry["parse_success"] = True
+                entry["parsed_command"] = cmd[0]
+                entry["parsed_desc"] = cmd[1]
+                entry["device_id"] = cmd[2]
+                entry["device_type"] = cmd[3]
+                self._execute_parsed_command(cmd, entry)
+            else:
+                entry["parser_type"] = "regex"
+                entry["parse_success"] = False
+                entry["parse_error"] = entry.get("parse_error") or "RegEx 无法解析"
+                self._speak_and_log(entry, f"无法理解命令: {text}")
+        except Exception as e:
+            entry["parse_end_time"] = time.time()
+            entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
+            entry["parser_type"] = "regex"
+            entry["parse_success"] = False
+            entry["parse_error"] = f"RegEx 异常: {e}"
+            self._speak_and_log(entry, f"解析出错: {text}")
+
+        self._write_log(entry)
+
+    def _execute_parsed_command(self, cmd, entry: dict):
+        """执行已解析的命令元组 (cmd_str, msg, device_id, device_type, speed) —— 带日志记录"""
         cmd_str, msg, device_id, device_type, speed = cmd
         print(f"🔧 执行: {cmd_str} (设备={device_id}, 类型={device_type})")
 
+        entry["parsed_command"] = cmd_str
+        entry["parsed_desc"] = msg
+        entry["device_id"] = device_id
+        entry["device_type"] = device_type
+
+        arduino_start = time.time()
+
         if device_type == 'batch':
             # 批量指令 — V3 扩展为所有设备
+            entry["arduino_sent"] = cmd_str
             if cmd_str.startswith('D'):
                 angles = self._send_batch_command(cmd_str)
                 if angles is not None:
-                    # V3: 批量归零同时清零步进状态
                     for i in range(2):
                         self.stepper_angles[i] = 0
                         self.stepper_running[i] = False
-                    self._speak(msg)
+                    entry["arduino_success"] = True
+                    self._speak_and_log(entry, msg)
                 else:
-                    self._speak("执行失败")
+                    entry["arduino_success"] = False
+                    entry["arduino_error"] = "批量归零失败"
+                    self._speak_and_log(entry, "执行失败")
             elif cmd_str == 'E':
-                # V3: 查询所有设备 — 舵机 + 步进
                 angles = self._send_batch_command('E')
                 if angles is not None:
                     parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
                     for i in range(2):
                         parts.append(f'步进{i}:{self.stepper_angles[i]}度')
-                    self._speak(f"{msg}：{'，'.join(parts)}")
+                    entry["arduino_success"] = True
+                    self._speak_and_log(entry, f"{msg}：{'，'.join(parts)}")
                 else:
-                    self._speak("执行失败")
+                    entry["arduino_success"] = False
+                    entry["arduino_error"] = "查询失败"
+                    self._speak_and_log(entry, "执行失败")
             elif cmd_str == 'F':
                 if not self.test_mode and self.serial_conn and self.serial_conn.is_open:
                     try:
                         self.serial_conn.write(b'F\n')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        entry["arduino_error"] = str(e)
                 for i in range(2):
                     self.stepper_running[i] = False
-                self._speak(msg)
+                entry["arduino_success"] = True
+                self._speak_and_log(entry, msg)
             else:
                 angles = self._send_batch_command(cmd_str)
                 if angles is not None:
                     parts = [f'{self._servo_id_to_cn(i)}号:{angles[i]}度' for i in range(2) if i in angles]
                     if 'D' in cmd_str.split(',')[0]:
-                        self._speak(msg)
+                        entry["arduino_success"] = True
+                        self._speak_and_log(entry, msg)
                     else:
-                        self._speak(f"{msg}：{'，'.join(parts)}")
+                        entry["arduino_success"] = True
+                        self._speak_and_log(entry, f"{msg}：{'，'.join(parts)}")
                 else:
-                    self._speak("执行失败")
+                    entry["arduino_success"] = False
+                    entry["arduino_error"] = "批量命令失败"
+                    self._speak_and_log(entry, "执行失败")
 
         elif device_type == 'servo':
             # 单舵机指令 — 先检查越界
             self._warn_if_angle_clamped(cmd_str, device_id)
+            entry["arduino_sent"] = cmd_str
             new_angle = self._send_command(cmd_str, device_id)
             if new_angle is not None:
                 self.current_angles[device_id] = new_angle
                 if device_id == 0:
                     self.current_angle = new_angle
-                self._speak(f"{msg}，当前角度 {new_angle} 度")
+                entry["arduino_success"] = True
+                entry["arduino_response"] = f"OK,{device_id},{new_angle}"
+                self._speak_and_log(entry, f"{msg}，当前角度 {new_angle} 度")
             else:
-                self._speak("执行失败")
+                entry["arduino_success"] = False
+                entry["arduino_error"] = "舵机命令执行失败"
+                self._speak_and_log(entry, "执行失败")
 
         elif device_type == 'stepper':
             # V3: 步进指令 — 实际发送并更新状态
+            entry["arduino_sent"] = cmd_str
             new_angle = self._send_command(cmd_str, device_id)
             if new_angle is not None:
                 self.stepper_angles[device_id] = new_angle
-                # 同步步进运行状态（串口模式下 _send_command 不会自动更新 stepper_running）
                 action = cmd_str.split(',')[0]
                 if action == 'X':
                     direction = int(cmd_str.split(',')[2])
@@ -812,13 +932,19 @@ class ServoVoiceController:
                         self.stepper_running[device_id] = False
                 elif action == 'Z':
                     self.stepper_running[device_id] = False
-                self._speak(msg)
+                entry["arduino_success"] = True
+                entry["arduino_response"] = f"OKS,{device_id},{new_angle}"
+                self._speak_and_log(entry, msg)
             else:
-                self._speak("执行失败")
+                entry["arduino_success"] = False
+                entry["arduino_error"] = "步进命令执行失败"
+                self._speak_and_log(entry, "执行失败")
 
         # E2E: 输出 JSON 状态
         if self.status_json:
             self._print_status_json()
+
+        self._write_log(entry)
 
     def _print_status_json(self):
         """输出当前所有设备状态为 JSON"""
@@ -919,6 +1045,156 @@ class ServoVoiceController:
             return
         self._process_input(text)
 
+    def run_file(self):
+        """文件批处理模式：读取文本文件，逐行执行命令"""
+        self._init_connection("文件批处理模式")
+        print(f"\n📄 读取命令文件: {self.file_path}\n", flush=True)
+
+        # 读取文件
+        try:
+            with open(self.file_path, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+        except Exception as e:
+            print(f"❌ 无法读取文件: {e}")
+            sys.exit(1)
+
+        # 过滤空行和注释行
+        commands = []
+        for i, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            commands.append((i, stripped))
+
+        print(f"📋 共 {len(commands)} 条命令待执行\n")
+        self._speak(f"开始执行 {len(commands)} 条命令")
+
+        # 逐行执行
+        for line_num, text in commands:
+            if not self.running:
+                print("⏹ 用户中断")
+                break
+            print(f"\n{'─' * 40}")
+            print(f"[{line_num}/{len(commands)}] {text}")
+            print(f"{'─' * 40}")
+            self._process_input(text)
+            time.sleep(0.3)  # 命令间短暂间隔
+
+        # 执行完毕，输出报告
+        print(f"\n{'=' * 50}")
+        print("📊 批处理执行完毕")
+        print(f"{'=' * 50}")
+        self._generate_report()
+        self.cleanup()
+
+    def _generate_report(self):
+        """根据日志生成统计分析报告"""
+        if not self.log_file or not self.log_file.exists():
+            print("⚠️ 无日志文件，无法生成报告")
+            return
+
+        # 读取所有日志条目
+        entries = []
+        try:
+            with open(self.log_file, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        entries.append(json.loads(line))
+        except Exception as e:
+            print(f"⚠️ 读取日志失败: {e}")
+            return
+
+        if not entries:
+            print("⚠️ 日志为空")
+            return
+
+        # 统计计算
+        total = len(entries)
+        llm_entries = [e for e in entries if e.get("parser_type") == "llm"]
+        regex_entries = [e for e in entries if e.get("parser_type") == "regex"]
+
+        llm_total = len(llm_entries)
+        llm_failed = sum(1 for e in llm_entries if not e.get("parse_success"))
+        llm_error_rate = llm_failed / llm_total if llm_total > 0 else 0
+        llm_times = [e.get("parse_duration_ms", 0) for e in llm_entries if e.get("parse_duration_ms") is not None]
+        llm_avg_time = sum(llm_times) / len(llm_times) if llm_times else 0
+
+        regex_total = len(regex_entries)
+        regex_failed = sum(1 for e in regex_entries if not e.get("parse_success"))
+        regex_error_rate = regex_failed / regex_total if regex_total > 0 else 0
+        regex_times = [e.get("parse_duration_ms", 0) for e in regex_entries if e.get("parse_duration_ms") is not None]
+        regex_avg_time = sum(regex_times) / len(regex_times) if regex_times else 0
+
+        total_failed = sum(1 for e in entries if not e.get("parse_success"))
+        overall_error_rate = total_failed / total if total > 0 else 0
+
+        arduino_entries = [e for e in entries if e.get("arduino_sent") is not None]
+        arduino_success = sum(1 for e in arduino_entries if e.get("arduino_success"))
+        arduino_success_rate = arduino_success / len(arduino_entries) if arduino_entries else 0
+
+        total_time = time.time() - self.session_start_time
+
+        # 终端输出报告
+        print("\n📈 执行统计报告")
+        print(f"{'─' * 40}")
+        print(f"  总命令数:        {total}")
+        print(f"  总耗时:          {total_time:.1f} 秒")
+        print(f"")
+        print(f"  LLM 解析:")
+        print(f"    次数:          {llm_total}")
+        print(f"    错误率:        {llm_error_rate*100:.1f}% ({llm_failed}/{llm_total})")
+        print(f"    平均耗时:      {llm_avg_time:.1f} ms")
+        print(f"")
+        print(f"  RegEx 解析:")
+        print(f"    次数:          {regex_total}")
+        print(f"    错误率:        {regex_error_rate*100:.1f}% ({regex_failed}/{regex_total})")
+        print(f"    平均耗时:      {regex_avg_time:.1f} ms")
+        print(f"")
+        print(f"  总体解析错误率:  {overall_error_rate*100:.1f}% ({total_failed}/{total})")
+        print(f"  Arduino 成功率:  {arduino_success_rate*100:.1f}% ({arduino_success}/{len(arduino_entries)})")
+        print(f"{'─' * 40}")
+
+        # TTS 播报摘要
+        summary = f"共执行 {total} 条命令，解析成功率 {(1-overall_error_rate)*100:.0f}%，Arduino 成功率 {arduino_success_rate*100:.0f}%"
+        self._speak(summary)
+
+        # 保存报告为 JSON
+        report = {
+            "timestamp": datetime.now().isoformat(),
+            "log_file": str(self.log_file),
+            "total_commands": total,
+            "total_time_seconds": round(total_time, 2),
+            "llm": {
+                "count": llm_total,
+                "error_rate": round(llm_error_rate, 4),
+                "failed_count": llm_failed,
+                "avg_parse_time_ms": round(llm_avg_time, 2),
+            },
+            "regex": {
+                "count": regex_total,
+                "error_rate": round(regex_error_rate, 4),
+                "failed_count": regex_failed,
+                "avg_parse_time_ms": round(regex_avg_time, 2),
+            },
+            "overall": {
+                "parse_error_rate": round(overall_error_rate, 4),
+                "parse_failed_count": total_failed,
+            },
+            "arduino": {
+                "total_sent": len(arduino_entries),
+                "success_count": arduino_success,
+                "success_rate": round(arduino_success_rate, 4),
+            },
+        }
+        report_path = self.log_file.parent / f"report_{self.log_file.stem.replace('voice_controller_', '')}.json"
+        try:
+            with open(report_path, 'w', encoding='utf-8') as f:
+                json.dump(report, f, ensure_ascii=False, indent=2)
+            print(f"📄 报告已保存: {report_path}")
+        except Exception as e:
+            print(f"⚠️ 保存报告失败: {e}")
+
     def cleanup(self):
         if self.serial_conn and self.serial_conn.is_open:
             self.serial_conn.close()
@@ -930,6 +1206,7 @@ def main():
     parser.add_argument('--text', action='store_true', help='文本输入模式')
     parser.add_argument('--test', action='store_true', help='测试模式')
     parser.add_argument('--continuous', action='store_true', help='连续监听模式')
+    parser.add_argument('--file', type=str, help='文件批处理模式：从指定文件读取命令')
     parser.add_argument('--status-json', action='store_true', help='E2E: 执行后输出 JSON 状态')
     parser.add_argument('--no-feedback', action='store_true', help='E2E: 禁用 TTS 语音反馈')
     parser.add_argument('--one-shot', action='store_true', help='E2E: 执行一次后退出')
@@ -939,13 +1216,16 @@ def main():
     controller = ServoVoiceController(
         test_mode=args.test,
         text_mode=args.text,
+        file_path=args.file,
         status_json=args.status_json,
         no_feedback=args.no_feedback,
         one_shot=args.one_shot,
         no_llm=args.no_llm,
     )
     try:
-        if args.text:
+        if args.file:
+            controller.run_file()
+        elif args.text:
             controller.run_text()
         elif args.continuous:
             controller.run_continuous()

@@ -16,7 +16,8 @@ class LLMCommandParser:
 
     DEFAULT_BASE_URL = "http://localhost:8000/v1"
     DEFAULT_API_KEY = "swqslwlCloud"
-    DEFAULT_MODEL = "Qwen3.6-27B-4bit"
+    # DEFAULT_MODEL = "Qwen3.6-27B-4bit"
+    DEFAULT_MODEL = "Qwen3.5-9B-MLX-8bit"
     WARMUP_TIMEOUT = 30  # seconds
     REQUEST_TIMEOUT = 30  # seconds
 

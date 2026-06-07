@@ -92,12 +92,12 @@ uv run install_whisper_model.py
 
 ### 4. (可选) 配置本地 LLM 解析
 
-系统支持使用本地 MLX LLM 解析自然语言指令，替代正则表达式解析。
+系统支持使用本地 oMLX LLM 解析自然语言指令，替代正则表达式解析。
 
-**前提**: 已启动 MLX server：
+**前提**: 已启动 oMLX server：
 
 ```bash
-mlx_lm.server --model mlx-community/Qwen3.6-27B-4bit --port 8000
+omlx serve
 ```
 
 **配置环境变量**（可选，有默认值）：

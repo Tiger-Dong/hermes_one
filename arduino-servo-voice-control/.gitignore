@@ -24,3 +24,7 @@ reports/
 
 # OS
 .DS_Store
+
+# Logs (auto-generated runtime artifacts)
+logs/
+
