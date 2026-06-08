@@ -147,6 +147,11 @@ class StepperCommandMatcher:
         ("man su", "C", False, False, 2),
         ("zhong su", "C", False, False, 5),
         ("kuai su", "C", False, False, 8),
+        # 脉冲步进（前进/后退 N步）
+        ("qian jin", "P", True, True, None),   # 前进 N步 → 正脉冲
+        ("hou tui", "P", True, True, None),    # 后退 N步 → 负脉冲
+        ("zheng zhuan bu", "P", True, True, None),  # 正转 N步
+        ("fan zhuan bu", "P", True, True, None),    # 反转 N步
     ]
 
     # 批量命令
@@ -259,13 +264,19 @@ class StepperCommandMatcher:
         device_id = self._extract_device_id(py)
         device_name = self.stepper_names.get(device_id, f"步进{device_id}")
 
-        # 3. 匹配单个命令
+        # 3. 匹配单个命令 —— 优先检查脉冲命令（前进/后退等），避免被速度词抢占
         best_pattern = None
         best_sim = 0.0
+        is_pulse_cmd = False
 
         for kw_py, action, needs_angle, needs_speed, default_value in self.PATTERNS:
             if fuzzy_contains(py, kw_py, threshold=0.8):
                 sim = pinyin_similarity(py, kw_py)
+                # 脉冲命令（P）优先级更高
+                if action == "P":
+                    is_pulse_cmd = True
+                    best_pattern = (kw_py, action, needs_angle, needs_speed, default_value)
+                    break  # P命令一旦匹配立即采用，不继续比较
                 if sim > best_sim:
                     best_sim = sim
                     best_pattern = (kw_py, action, needs_angle, needs_speed, default_value)
@@ -279,8 +290,9 @@ class StepperCommandMatcher:
         angle = extract_number(py, default=0)
 
         # 速度：命令中显式提到速度词则更新，否则沿用当前记忆值
+        # 对于脉冲命令，速度词只作为参数，不单独触发速度设置
         explicit_speed = self._extract_speed(py)
-        if explicit_speed is not None:
+        if explicit_speed is not None and action != "P":
             self.current_speeds[device_id] = explicit_speed
         speed = self.current_speeds.get(device_id, 5)
 
@@ -303,6 +315,14 @@ class StepperCommandMatcher:
         elif action in ("W", "Z"):
             cmd_str = f"{action},{device_id},0"
             desc = f"{device_name}归零" if action == "W" else f"{device_name}已停止"
+        elif action == "P":
+            # 脉冲步进：前进/正转=正步数，后退/反转=负步数
+            steps = extract_number(py, default=0)
+            if "hou" in py or "fan" in py or "tui" in py:
+                steps = -steps
+            cmd_str = f"{action},{device_id},{steps},{speed}"
+            dir_desc = "后退" if steps < 0 else "前进"
+            desc = f"{device_name}{dir_desc}{abs(steps)}步"
         elif needs_angle:
             cmd_str = f"{action},{device_id},{angle},{speed}"
             action_desc = {
