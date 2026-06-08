@@ -35,7 +35,11 @@ P,<ID>,<步数>,<速度>   → 脉冲步进（步数可为负，负=逆时针）
 
 **响应**：`OKS,<ID>,<当前角度>` — Arduino 执行完脉冲后返回当前角度
 
-### 2.4 Arduino 实现
+### 2.4 脉冲步数限制
+
+- **最大步数**: 5000 步（约 1.22 圈，防止误操作导致无限旋转）
+- **范围**: -5000 ~ +5000，超出范围时 Python 端自动限制并 TTS 提示 "步数超出范围，已限制到最大"
+- **零步拒绝**: 步数为 0 时直接拒绝，TTS 提示 "步数不能为零"
 
 ```cpp
 // P: 脉冲步进
@@ -81,32 +85,18 @@ Python 收到后：
 2. 维护 `self.connected_steppers = {0: True, 1: False}`
 3. 后续收到针对未连接电机的指令，直接 TTS 拒绝："细调没连接"
 
-### 3.3 硬件跳线检测（推荐）
+### 3.3 软件配置方案（采用）
 
-在 Arduino 上增加检测引脚，电机驱动板插入时短接：
+因硬件跳线不方便增加，改为**软件配置 + 启动握手**：
 
-```cpp
-// 电机连接检测引脚（使用已释放的 D10/D11）
-const int DETECT_PINS[] = {10, 11};  // 对应步进 #0, #1
-
-void setup() {
-    for (int i = 0; i < STEPPER_COUNT; i++) {
-        pinMode(DETECT_PINS[i], INPUT_PULLUP);
-        bool connected = (digitalRead(DETECT_PINS[i]) == LOW);
-        stepperConnected[i] = connected;
-    }
-    // 发送连接状态
-    Serial.print("INIT,");
-    for (int i = 0; i < STEPPER_COUNT; i++) {
-        Serial.print("S"); Serial.print(i); Serial.print(":");
-        Serial.print(stepperConnected[i] ? "1" : "0");
-        if (i < STEPPER_COUNT - 1) Serial.print(",");
-    }
-    Serial.println();
-}
-```
-
-**接线**：ULN2003 驱动板增加一个引脚接 GND，插入 Arduino 时短接 D10/D11 到 GND。
+- Arduino 启动时发送 `INIT,S0:1,S1:1`（默认全连接）
+- 通过编译时宏或串口命令动态配置：
+  ```cpp
+  #define STEPPER0_CONNECTED 1  // 改为 0 禁用
+  #define STEPPER1_CONNECTED 1
+  ```
+- Python 端收到 INIT 后维护 `connected_steppers` 字典
+- 未连接电机指令：TTS 拒绝 + 日志标记 `arduino_error: "MOTOR_NOT_CONNECTED"`
 
 ### 3.4 Python 端处理
 
@@ -229,9 +219,11 @@ def _process_input(self, text: str):
 | 风险 | 缓解措施 |
 |------|---------|
 | 脉冲步数与角度指令混淆 | P 命令专用于脉冲，T/U/V 继续用于角度，语音指令明确区分"步"和"度" |
-| 未连接电机检测误报 | 硬件跳线方案可靠，软件 fallback 到默认全连接 |
+| 未连接电机检测误报 | 软件配置方案，通过宏定义控制，无需额外硬件 |
 | 负步数解析 | 拼音层保留负号，Arduino 端根据正负判断方向 |
-| D10/D11 已被释放 | 正好复用为检测引脚，无需额外引脚 |
+| D10/D11 已被释放 | 不再用于硬件检测，保持释放状态可用作 GPIO |
+| **步数超限** | Python 端限制 ±5000，超出时 TTS 提示并限制 |
+| **零步无效** | Python 端拒绝 0 步，TTS 提示 "步数不能为零" |
 
 ---
 
