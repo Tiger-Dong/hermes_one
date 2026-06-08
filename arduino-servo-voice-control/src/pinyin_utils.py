@@ -100,16 +100,25 @@ def fuzzy_contains(text_pinyin: str, keyword_pinyin: str, threshold: float = 0.7
     return best >= threshold
 
 
-def extract_number(text_pinyin: str, default: int = 0) -> int:
-    """从拼音文本中提取第一个数字。
+def extract_number(text_pinyin: str, default: int = 0, exclude_prefix: str = "") -> int:
+    """从拼音文本中提取数字。
 
     支持中文数字的拼音表达（如 "jiu shi" → 90），
     但为简化，先检查原始中文文本中的阿拉伯数字。
+
+    Args:
+        text_pinyin: 拼音文本
+        default: 未找到数字时的默认值
+        exclude_prefix: 要排除的前缀数字（如设备编号"1"）
     """
     # 首先尝试直接匹配数字（拼音文本中数字保留原样）
     numbers = re.findall(r"\d+", text_pinyin)
-    if numbers:
-        return int(numbers[0])
+    for num_str in numbers:
+        num = int(num_str)
+        # 跳过与 exclude_prefix 相同的数字（避免"1号"的1被当步数）
+        if exclude_prefix and str(num) == exclude_prefix:
+            continue
+        return num
     return default
 
 
@@ -193,6 +202,8 @@ class StepperCommandMatcher:
             0: to_pinyin("一号"),
             1: to_pinyin("二号"),
         }
+        # 预计算编号数字字符串，用于排除
+        self._id_number_strs = {0: "1", 1: "2"}
 
         # 各设备的当前速度和方向（由 voice_controller 更新）
         self.current_speeds = {0: 5, 1: 5}
@@ -287,7 +298,17 @@ class StepperCommandMatcher:
         _, action, needs_angle, needs_speed, default_value = best_pattern
 
         # 4. 提取参数
-        angle = extract_number(py, default=0)
+        # 如果设备编号是数字（如"1号"），排除该数字避免被当步数/角度
+        exclude_num = ""
+        for dev_id, id_py in self._id_pinyins.items():
+            if fuzzy_contains(py, id_py, threshold=0.85):
+                exclude_num = str(dev_id + 1)  # "一号"对应数字1
+                break
+
+        angle = extract_number(py, default=0, exclude_prefix=exclude_num)
+
+        # 脉冲命令单独提取步数，同样排除设备编号
+        steps = extract_number(py, default=0, exclude_prefix=exclude_num)
 
         # 速度：命令中显式提到速度词则更新，否则沿用当前记忆值
         # 对于脉冲命令，速度词只作为参数，不单独触发速度设置
@@ -317,7 +338,6 @@ class StepperCommandMatcher:
             desc = f"{device_name}归零" if action == "W" else f"{device_name}已停止"
         elif action == "P":
             # 脉冲步进：前进/正转=正步数，后退/反转=负步数
-            steps = extract_number(py, default=0)
             if "hou" in py or "fan" in py or "tui" in py:
                 steps = -steps
             cmd_str = f"{action},{device_id},{steps},{speed}"
