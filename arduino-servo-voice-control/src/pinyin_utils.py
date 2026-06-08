@@ -101,25 +101,72 @@ def fuzzy_contains(text_pinyin: str, keyword_pinyin: str, threshold: float = 0.7
 
 
 def extract_number(text_pinyin: str, default: int = 0, exclude_prefix: str = "") -> int:
-    """从拼音文本中提取数字。
-
-    支持中文数字的拼音表达（如 "jiu shi" → 90），
-    但为简化，先检查原始中文文本中的阿拉伯数字。
+    """从拼音文本中提取阿拉伯数字。
 
     Args:
         text_pinyin: 拼音文本
         default: 未找到数字时的默认值
         exclude_prefix: 要排除的前缀数字（如设备编号"1"）
     """
-    # 首先尝试直接匹配数字（拼音文本中数字保留原样）
     numbers = re.findall(r"\d+", text_pinyin)
     for num_str in numbers:
         num = int(num_str)
-        # 跳过与 exclude_prefix 相同的数字（避免"1号"的1被当步数）
         if exclude_prefix and str(num) == exclude_prefix:
             continue
         return num
     return default
+
+
+# 中文数字字符映射
+_CN_CHAR_MAP = {
+    '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+    '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+    '十': 10, '百': 100, '千': 1000,
+}
+
+# 中文数字正则模式（从大到小，避免部分匹配）
+_CN_NUMBER_PATTERNS = [
+    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])百([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])',
+     lambda g: _CN_CHAR_MAP[g[0]] * 100 + _CN_CHAR_MAP[g[1]] * 10 + _CN_CHAR_MAP[g[2]]),
+    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])百([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十',
+     lambda g: _CN_CHAR_MAP[g[0]] * 100 + _CN_CHAR_MAP[g[1]] * 10),
+    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])百',
+     lambda g: _CN_CHAR_MAP[g[0]] * 100),
+    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])',
+     lambda g: _CN_CHAR_MAP[g[0]] * 10 + _CN_CHAR_MAP[g[1]]),
+    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十',
+     lambda g: _CN_CHAR_MAP[g[0]] * 10),
+    (r'十([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])',
+     lambda g: 10 + _CN_CHAR_MAP[g[0]]),
+    (r'十', lambda g: 10),
+]
+
+
+def _extract_cn_number_from_text(text: str, exclude_prefix: str = "") -> int:
+    """从原始中文文本中提取数字（支持阿拉伯数字和中文数字）。
+
+    支持："两百" → 200, "三十" → 30, "一百二十三" → 123
+    """
+    # 1. 先尝试阿拉伯数字
+    numbers = re.findall(r'\d+', text)
+    for num_str in numbers:
+        num = int(num_str)
+        if exclude_prefix and str(num) == exclude_prefix:
+            continue
+        return num
+
+    # 2. 中文数字正则匹配（从大到小）
+    for pattern, converter in _CN_NUMBER_PATTERNS:
+        m = re.search(pattern, text)
+        if m:
+            return converter(m.groups())
+
+    # 3. 单个数字字
+    m = re.search(r'[\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]', text)
+    if m:
+        return _CN_CHAR_MAP[m.group()]
+
+    return 0
 
 
 class StepperCommandMatcher:
@@ -202,6 +249,11 @@ class StepperCommandMatcher:
             0: to_pinyin("一号"),
             1: to_pinyin("二号"),
         }
+        # 阿拉伯数字编号也要匹配（"1号" → "1 hao"）
+        self._id_num_pinyins = {
+            0: to_pinyin("1号"),
+            1: to_pinyin("2号"),
+        }
         # 预计算编号数字字符串，用于排除
         self._id_number_strs = {0: "1", 1: "2"}
 
@@ -227,8 +279,17 @@ class StepperCommandMatcher:
                 best_sim = sim
                 best_id = dev_id
 
-        # 检查编号称呼
+        # 检查编号呼称（中文数字：一号/二号）
         for dev_id, id_py in self._id_pinyins.items():
+            if fuzzy_contains(text_pinyin, id_py, threshold=0.85):
+                return dev_id
+            sim = pinyin_similarity(text_pinyin, id_py)
+            if sim > best_sim and sim > 0.5:
+                best_sim = sim
+                best_id = dev_id
+
+        # 检查编号呼称（阿拉伯数字：1号/2号）
+        for dev_id, id_py in self._id_num_pinyins.items():
             if fuzzy_contains(text_pinyin, id_py, threshold=0.85):
                 return dev_id
             sim = pinyin_similarity(text_pinyin, id_py)
@@ -298,17 +359,27 @@ class StepperCommandMatcher:
         _, action, needs_angle, needs_speed, default_value = best_pattern
 
         # 4. 提取参数
-        # 如果设备编号是数字（如"1号"），排除该数字避免被当步数/角度
+        # 检测设备编号，用于排除该数字避免被当步数/角度
         exclude_num = ""
         for dev_id, id_py in self._id_pinyins.items():
             if fuzzy_contains(py, id_py, threshold=0.85):
-                exclude_num = str(dev_id + 1)  # "一号"对应数字1
+                exclude_num = self._id_number_strs.get(dev_id, "")
                 break
+        if not exclude_num:
+            for dev_id, id_py in self._id_num_pinyins.items():
+                if fuzzy_contains(py, id_py, threshold=0.85):
+                    exclude_num = self._id_number_strs.get(dev_id, "")
+                    break
 
-        angle = extract_number(py, default=0, exclude_prefix=exclude_num)
+        # 优先从原始文本提取中文数字（避免拼音同音字混淆）
+        cn_number = _extract_cn_number_from_text(text, exclude_prefix=exclude_num)
 
-        # 脉冲命令单独提取步数，同样排除设备编号
-        steps = extract_number(py, default=0, exclude_prefix=exclude_num)
+        if cn_number > 0:
+            angle = cn_number
+            steps = cn_number
+        else:
+            angle = extract_number(py, default=0, exclude_prefix=exclude_num)
+            steps = extract_number(py, default=0, exclude_prefix=exclude_num)
 
         # 速度：命令中显式提到速度词则更新，否则沿用当前记忆值
         # 对于脉冲命令，速度词只作为参数，不单独触发速度设置
