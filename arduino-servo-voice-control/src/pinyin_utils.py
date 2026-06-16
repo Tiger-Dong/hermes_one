@@ -100,73 +100,130 @@ def fuzzy_contains(text_pinyin: str, keyword_pinyin: str, threshold: float = 0.7
     return best >= threshold
 
 
-def extract_number(text_pinyin: str, default: int = 0, exclude_prefix: str = "") -> int:
-    """从拼音文本中提取阿拉伯数字。
+def _best_window_match(
+    text_tokens: list[str], keyword_pinyin: str, threshold: float = 0.8
+) -> Optional[tuple[int, int, float]]:
+    """在 token 序列上寻找与 keyword 最相似的窗口。
 
-    Args:
-        text_pinyin: 拼音文本
-        default: 未找到数字时的默认值
-        exclude_prefix: 要排除的前缀数字（如设备编号"1"）
+    Returns:
+        (start_idx, end_idx, similarity) 或 None
     """
+    kw_tokens = [t for t in keyword_pinyin.split() if t]
+    if not kw_tokens or not text_tokens:
+        return None
+
+    k = len(kw_tokens)
+    kw_text = " ".join(kw_tokens)
+    best: Optional[tuple[int, int, float]] = None
+
+    for i in range(len(text_tokens) - k + 1):
+        seg = " ".join(text_tokens[i : i + k])
+        sim = pinyin_similarity(seg, kw_text)
+        if sim >= threshold:
+            cur = (i, i + k - 1, sim)
+            if best is None or sim > best[2]:
+                best = cur
+
+    return best
+
+
+def extract_number(text_pinyin: str, default: int = 0) -> int:
+    """从拼音文本中提取第一个数字。
+
+    支持中文数字的拼音表达（如 "jiu shi" → 90），
+    但为简化，先检查原始中文文本中的阿拉伯数字。
+    """
+    # 首先尝试直接匹配数字（拼音文本中数字保留原样）
     numbers = re.findall(r"\d+", text_pinyin)
-    for num_str in numbers:
-        num = int(num_str)
-        if exclude_prefix and str(num) == exclude_prefix:
-            continue
-        return num
-    return default
+    if numbers:
+        return int(numbers[0])
 
+    tokens = [t for t in text_pinyin.split() if t]
+    if not tokens:
+        return default
 
-# 中文数字字符映射
-_CN_CHAR_MAP = {
-    '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
-    '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
-    '十': 10, '百': 100, '千': 1000,
-}
+    digit_map = {
+        "ling": 0,
+        "yi": 1,
+        "er": 2,
+        "liang": 2,
+        "san": 3,
+        "si": 4,
+        "wu": 5,
+        "liu": 6,
+        "qi": 7,
+        "ba": 8,
+        "jiu": 9,
+    }
+    unit_small = {"shi": 10, "bai": 100, "qian": 1000}
+    unit_big = {"wan": 10000, "yi": 100000000}
 
-# 中文数字正则模式（从大到小，避免部分匹配）
-_CN_NUMBER_PATTERNS = [
-    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])百([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])',
-     lambda g: _CN_CHAR_MAP[g[0]] * 100 + _CN_CHAR_MAP[g[1]] * 10 + _CN_CHAR_MAP[g[2]]),
-    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])百([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十',
-     lambda g: _CN_CHAR_MAP[g[0]] * 100 + _CN_CHAR_MAP[g[1]] * 10),
-    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])百',
-     lambda g: _CN_CHAR_MAP[g[0]] * 100),
-    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])',
-     lambda g: _CN_CHAR_MAP[g[0]] * 10 + _CN_CHAR_MAP[g[1]]),
-    (r'([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])十',
-     lambda g: _CN_CHAR_MAP[g[0]] * 10),
-    (r'十([\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d])',
-     lambda g: 10 + _CN_CHAR_MAP[g[0]]),
-    (r'十', lambda g: 10),
-]
+    numeral_tokens = set(digit_map) | set(unit_small) | set(unit_big)
 
+    def parse_cn_num(seg: list[str]) -> Optional[int]:
+        total = 0
+        section = 0
+        number = 0
+        seen = False
 
-def _extract_cn_number_from_text(text: str, exclude_prefix: str = "") -> int:
-    """从原始中文文本中提取数字（支持阿拉伯数字和中文数字）。
+        for tok in seg:
+            if tok in digit_map:
+                number = digit_map[tok]
+                seen = True
+            elif tok in unit_small:
+                unit = unit_small[tok]
+                if number == 0:
+                    number = 1
+                section += number * unit
+                number = 0
+                seen = True
+            elif tok in unit_big:
+                unit = unit_big[tok]
+                section += number
+                if section == 0:
+                    section = 1
+                total += section * unit
+                section = 0
+                number = 0
+                seen = True
+            else:
+                return None
 
-    支持："两百" → 200, "三十" → 30, "一百二十三" → 123
-    """
-    # 1. 先尝试阿拉伯数字
-    numbers = re.findall(r'\d+', text)
-    for num_str in numbers:
-        num = int(num_str)
-        if exclude_prefix and str(num) == exclude_prefix:
-            continue
-        return num
+        if not seen:
+            return None
+        return total + section + number
 
-    # 2. 中文数字正则匹配（从大到小）
-    for pattern, converter in _CN_NUMBER_PATTERNS:
-        m = re.search(pattern, text)
-        if m:
-            return converter(m.groups())
+    # 收集所有中文数字片段
+    candidates: list[tuple[int, int, int]] = []  # (start_idx, end_idx, value)
+    start = None
+    for i, tok in enumerate(tokens):
+        if tok in numeral_tokens:
+            if start is None:
+                start = i
+        else:
+            if start is not None:
+                val = parse_cn_num(tokens[start:i])
+                if val is not None:
+                    candidates.append((start, i - 1, val))
+                start = None
+    if start is not None:
+        val = parse_cn_num(tokens[start:])
+        if val is not None:
+            candidates.append((start, len(tokens) - 1, val))
 
-    # 3. 单个数字字
-    m = re.search(r'[\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]', text)
-    if m:
-        return _CN_CHAR_MAP[m.group()]
+    if not candidates:
+        return default
 
-    return 0
+    # 优先取“度(du)”前最近的数字片段（例如：一号顺时针五度 -> 5）
+    if "du" in tokens:
+        du_idx = tokens.index("du")
+        before_du = [c for c in candidates if c[1] < du_idx]
+        if before_du:
+            _, _, value = max(before_du, key=lambda c: c[1])
+            return value
+
+    # 否则回退为最后一个数字片段
+    return candidates[-1][2]
 
 
 class StepperCommandMatcher:
@@ -203,11 +260,6 @@ class StepperCommandMatcher:
         ("man su", "C", False, False, 2),
         ("zhong su", "C", False, False, 5),
         ("kuai su", "C", False, False, 8),
-        # 脉冲步进（前进/后退 N步）
-        ("qian jin", "P", True, True, None),   # 前进 N步 → 正脉冲
-        ("hou tui", "P", True, True, None),    # 后退 N步 → 负脉冲
-        ("zheng zhuan bu", "P", True, True, None),  # 正转 N步
-        ("fan zhuan bu", "P", True, True, None),    # 反转 N步
     ]
 
     # 批量命令
@@ -218,16 +270,6 @@ class StepperCommandMatcher:
         ("hui bao zhuang tai", "E", None, "查询状态"),
         ("suo you ting zhi", "F", None, "全部停止"),
     ]
-
-    # 速度关键词
-    SPEED_KEYWORDS = {
-        "man": 2,
-        "man su": 2,
-        "zhong": 5,
-        "zhong su": 5,
-        "kuai": 8,
-        "kuai su": 8,
-    }
 
     def __init__(self, stepper_names: dict):
         """
@@ -249,17 +291,109 @@ class StepperCommandMatcher:
             0: to_pinyin("一号"),
             1: to_pinyin("二号"),
         }
-        # 阿拉伯数字编号也要匹配（"1号" → "1 hao"）
-        self._id_num_pinyins = {
-            0: to_pinyin("1号"),
-            1: to_pinyin("2号"),
-        }
-        # 预计算编号数字字符串，用于排除
-        self._id_number_strs = {0: "1", 1: "2"}
 
         # 各设备的当前速度和方向（由 voice_controller 更新）
         self.current_speeds = {0: 5, 1: 5}
         self.current_dirs = {0: 1, 1: 1}  # 1=CW, 2=CCW
+
+    def _find_device_window(self, text_tokens: list[str]) -> tuple[int, Optional[tuple[int, int]]]:
+        """定位设备提及窗口，返回 (device_id, window)。"""
+        best_id = 0
+        best_window = None
+        best_score = 0.0
+
+        # 自定义名称优先
+        for dev_id, name_py in self._name_pinyins.items():
+            hit = _best_window_match(text_tokens, name_py, threshold=0.8)
+            if hit and hit[2] > best_score:
+                best_score = hit[2]
+                best_id = dev_id
+                best_window = (hit[0], hit[1])
+
+        # 编号称呼作为补充
+        for dev_id, id_py in self._id_pinyins.items():
+            hit = _best_window_match(text_tokens, id_py, threshold=0.8)
+            if hit and hit[2] > best_score:
+                best_score = hit[2]
+                best_id = dev_id
+                best_window = (hit[0], hit[1])
+
+        return best_id, best_window
+
+    def _find_action_window(self, text_tokens: list[str]) -> Optional[tuple[tuple, tuple[int, int]]]:
+        """定位动作窗口，返回 ((pattern_tuple), (start, end))。"""
+        best_pattern = None
+        best_window = None
+        best_score = 0.0
+        best_kw_len = 0
+
+        for pattern in self.PATTERNS:
+            kw_py, action, needs_angle, needs_speed, default_value = pattern
+            hit = _best_window_match(text_tokens, kw_py, threshold=0.78)
+            if not hit:
+                continue
+            kw_len = len(kw_py.split())
+            score = hit[2]
+            if (
+                score > best_score
+                or (score == best_score and kw_len > best_kw_len)
+            ):
+                best_score = score
+                best_kw_len = kw_len
+                best_pattern = (kw_py, action, needs_angle, needs_speed, default_value)
+                best_window = (hit[0], hit[1])
+
+        if best_pattern is None or best_window is None:
+            return None
+        return best_pattern, best_window
+
+    def _extract_speed_from_tokens(self, text_tokens: list[str]) -> Optional[int]:
+        """在窗口 token 中提取速度。返回 None 表示未检测到。"""
+        text_py = " ".join(text_tokens)
+        for kw_py, speed in self.SPEED_KEYWORDS.items():
+            if fuzzy_contains(text_py, kw_py, threshold=0.85):
+                return speed
+        return None
+
+    def _build_value_window(
+        self,
+        text_tokens: list[str],
+        action_window: tuple[int, int],
+        device_window: Optional[tuple[int, int]],
+    ) -> str:
+        """构建参数提取窗口：以动作为中心，附带邻近设备窗口。"""
+        a_start, a_end = action_window
+        start = max(0, a_start - 2)
+        end = min(len(text_tokens) - 1, a_end + 6)
+
+        if device_window is not None:
+            d_start, d_end = device_window
+            # 当设备提及紧邻动作附近时，扩展窗口避免漏掉“二号顺时针三十度”这类表达
+            if abs(d_start - a_start) <= 4 or abs(d_end - a_end) <= 4:
+                start = min(start, max(0, d_start - 1))
+                end = max(end, min(len(text_tokens) - 1, d_end + 3))
+
+        return " ".join(text_tokens[start : end + 1])
+
+    def _extract_angle_value(self, value_window_py: str) -> tuple[int, str]:
+        """在参数窗口中提取数值与单位。
+
+        Returns:
+            (value, unit)，unit in {"degree", "step", "turn"}
+        """
+        value = extract_number(value_window_py, default=0)
+        tokens = value_window_py.split()
+
+        unit = "degree"
+        if "bu" in tokens:
+            unit = "step"
+        elif "quan" in tokens:
+            unit = "turn"
+
+        if value > 0 and unit == "turn" and "du" not in tokens:
+            value *= 360
+
+        return value, unit
 
     def _extract_device_id(self, text_pinyin: str) -> int:
         """从拼音文本中提取设备 ID。
@@ -279,17 +413,8 @@ class StepperCommandMatcher:
                 best_sim = sim
                 best_id = dev_id
 
-        # 检查编号呼称（中文数字：一号/二号）
+        # 检查编号称呼
         for dev_id, id_py in self._id_pinyins.items():
-            if fuzzy_contains(text_pinyin, id_py, threshold=0.85):
-                return dev_id
-            sim = pinyin_similarity(text_pinyin, id_py)
-            if sim > best_sim and sim > 0.5:
-                best_sim = sim
-                best_id = dev_id
-
-        # 检查编号呼称（阿拉伯数字：1号/2号）
-        for dev_id, id_py in self._id_num_pinyins.items():
             if fuzzy_contains(text_pinyin, id_py, threshold=0.85):
                 return dev_id
             sim = pinyin_similarity(text_pinyin, id_py)
@@ -324,6 +449,9 @@ class StepperCommandMatcher:
         """
         # 先转为拼音
         py = to_pinyin(text)
+        py_tokens = [t for t in py.split() if t]
+        if not py_tokens:
+            return None
 
         # 1. 检查批量命令
         for kw_py, action, value, desc in self.BATCH_PATTERNS:
@@ -332,94 +460,66 @@ class StepperCommandMatcher:
                     return (f"{action},{value}", desc, -1, "batch", None)
                 return (action, desc, -1, "batch", None)
 
-        # 2. 提取设备 ID
-        device_id = self._extract_device_id(py)
+        # 2. 提取设备窗口/ID
+        device_id, device_window = self._find_device_window(py_tokens)
         device_name = self.stepper_names.get(device_id, f"步进{device_id}")
 
-        # 3. 匹配单个命令 —— 优先检查脉冲命令（前进/后退等），避免被速度词抢占
-        best_pattern = None
-        best_sim = 0.0
-        is_pulse_cmd = False
-
-        for kw_py, action, needs_angle, needs_speed, default_value in self.PATTERNS:
-            if fuzzy_contains(py, kw_py, threshold=0.8):
-                sim = pinyin_similarity(py, kw_py)
-                # 脉冲命令（P）优先级更高
-                if action == "P":
-                    is_pulse_cmd = True
-                    best_pattern = (kw_py, action, needs_angle, needs_speed, default_value)
-                    break  # P命令一旦匹配立即采用，不继续比较
-                if sim > best_sim:
-                    best_sim = sim
-                    best_pattern = (kw_py, action, needs_angle, needs_speed, default_value)
-
-        if best_pattern is None:
+        # 3. 匹配动作窗口
+        action_hit = self._find_action_window(py_tokens)
+        if action_hit is None:
             return None
 
+        best_pattern, action_window = action_hit
         _, action, needs_angle, needs_speed, default_value = best_pattern
 
-        # 4. 提取参数
-        # 检测设备编号，用于排除该数字避免被当步数/角度
-        exclude_num = ""
-        for dev_id, id_py in self._id_pinyins.items():
-            if fuzzy_contains(py, id_py, threshold=0.85):
-                exclude_num = self._id_number_strs.get(dev_id, "")
-                break
-        if not exclude_num:
-            for dev_id, id_py in self._id_num_pinyins.items():
-                if fuzzy_contains(py, id_py, threshold=0.85):
-                    exclude_num = self._id_number_strs.get(dev_id, "")
-                    break
+        # 4. 先按窗口提取参数
+        value_window_py = self._build_value_window(py_tokens, action_window, device_window)
+        angle, angle_unit = self._extract_angle_value(value_window_py)
 
-        # 优先从原始文本提取中文数字（避免拼音同音字混淆）
-        cn_number = _extract_cn_number_from_text(text, exclude_prefix=exclude_num)
-
-        if cn_number > 0:
-            angle = cn_number
-            steps = cn_number
-        else:
-            angle = extract_number(py, default=0, exclude_prefix=exclude_num)
-            steps = extract_number(py, default=0, exclude_prefix=exclude_num)
-
-        # 速度：命令中显式提到速度词则更新，否则沿用当前记忆值
-        # 对于脉冲命令，速度词只作为参数，不单独触发速度设置
-        explicit_speed = self._extract_speed(py)
-        if explicit_speed is not None and action != "P":
+        # 速度：优先在动作窗口附近识别，未命中再退回全文
+        explicit_speed = self._extract_speed_from_tokens(value_window_py.split())
+        if explicit_speed is None:
+            explicit_speed = self._extract_speed(py)
+        if explicit_speed is not None:
             self.current_speeds[device_id] = explicit_speed
         speed = self.current_speeds.get(device_id, 5)
 
         # 5. 构建命令
         if action == "X":
-            # 方向：命令中显式提到方向词则更新，否则沿用当前记忆值
-            if "fan" in py or "ni" in py:
+            # 方向：优先动作窗口，其次全文；仍保留记忆值
+            action_tokens = value_window_py.split()
+            if "fan" in action_tokens or "ni" in action_tokens:
+                self.current_dirs[device_id] = 2
+            elif "zheng" in action_tokens or "shun" in action_tokens:
+                self.current_dirs[device_id] = 1
+            elif "fan" in py or "ni" in py:
                 self.current_dirs[device_id] = 2
             elif "zheng" in py or "shun" in py:
                 self.current_dirs[device_id] = 1
-            direction = self.current_dirs.get(device_id, 1)
+            elif default_value in (1, 2):
+                self.current_dirs[device_id] = default_value
+
+            direction = self.current_dirs.get(device_id, default_value or 1)
             cmd_str = f"{action},{device_id},{direction},{speed}"
             dir_desc = "正转" if direction == 1 else "反转"
             desc = f"{device_name}{dir_desc}"
         elif action == "C":
-            value = default_value if default_value is not None else 5
+            value = explicit_speed if explicit_speed is not None else (
+                default_value if default_value is not None else 5
+            )
             cmd_str = f"{action},{device_id},{value}"
             spd_desc = {2: "慢速", 5: "中速", 8: "快速"}.get(value, str(value))
             desc = f"{device_name}设为{spd_desc}"
         elif action in ("W", "Z"):
             cmd_str = f"{action},{device_id},0"
             desc = f"{device_name}归零" if action == "W" else f"{device_name}已停止"
-        elif action == "P":
-            # 脉冲步进：前进/正转=正步数，后退/反转=负步数
-            if "hou" in py or "fan" in py or "tui" in py:
-                steps = -steps
-            cmd_str = f"{action},{device_id},{steps},{speed}"
-            dir_desc = "后退" if steps < 0 else "前进"
-            desc = f"{device_name}{dir_desc}{abs(steps)}步"
         elif needs_angle:
             cmd_str = f"{action},{device_id},{angle},{speed}"
+            unit_suffix = "步" if angle_unit == "step" else "度"
             action_desc = {
-                "T": f"转到{angle}度",
-                "U": f"顺时针{angle}度",
-                "V": f"逆时针{angle}度",
+                "T": f"转到{angle}{unit_suffix}",
+                "U": f"顺时针{angle}{unit_suffix}",
+                "V": f"逆时针{angle}{unit_suffix}",
             }.get(action, action)
             desc = f"{device_name}{action_desc}"
         else:

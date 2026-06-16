@@ -21,7 +21,7 @@ class LLMCommandParser:
     REQUEST_TIMEOUT = 30  # seconds
 
     # 默认步进命名（仅作为 fallback，优先使用外部传入）
-    DEFAULT_STEPPER_NAMES = {0: "粗调", 1: "细调"}
+    DEFAULT_STEPPER_NAMES = {0: "张飞", 1: "赵云"}  # 粗调细调
 
     def __init__(
         self,

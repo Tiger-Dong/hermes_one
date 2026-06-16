@@ -61,11 +61,7 @@ class StepperVoiceController:
     MAX_RECORDING = 20
 
     # 步进命名配置（可修改）
-    STEPPER_NAMES = {0: "粗调", 1: "细调"}
-
-    # 脉冲步数限制
-    MAX_PULSE_STEPS = 5000
-    MIN_PULSE_STEPS = 1
+    STEPPER_NAMES = {0: "张飞", 1: "赵云"}  # 粗调细调
 
     def __init__(
         self,
@@ -89,7 +85,6 @@ class StepperVoiceController:
         self.stepper_angles = {0: 0, 1: 0}
         self.stepper_speeds = {0: 5, 1: 5}
         self.stepper_running = {0: False, 1: False}
-        self.connected_steppers = {0: True, 1: True}  # 由 INIT 握手更新
 
         self.running = True
         self.serial_conn: Optional[serial.Serial] = None
@@ -302,42 +297,18 @@ class StepperVoiceController:
             self.serial_conn = serial.Serial(port, self.BAUDRATE, timeout=2)
             print("⏳ 等待 Arduino 初始化...")
             time.sleep(2.5)
-            # 等待 INIT 或 READY
-            init_received = False
-            deadline = time.time() + 3.0
-            while time.time() < deadline:
-                if self.serial_conn.in_waiting > 0:
-                    resp = self.serial_conn.readline().decode().strip()
-                    if resp.startswith("INIT,"):
-                        self._parse_init_response(resp)
-                        init_received = True
-                        print(f"✅ INIT 握手成功，连接状态: {self.connected_steppers}")
-                    elif resp == "READY":
-                        print(f"✅ 已连接 ({port})")
-                        if not init_received:
-                            print("⚠️ 未收到 INIT，假设两台均连接")
-                        self._speak("系统启动完成")
-                        break
-                time.sleep(0.1)
+            resp = self.serial_conn.readline().decode().strip()
+            if resp == "READY":
+                print(f"✅ 已连接 ({port})")
+                self._speak("系统启动完成")
             else:
-                print(f"⚠️ 等待 READY 超时，假设已连接")
+                print(f"⚠️ 非预期响应: '{resp}'")
             self._sync_arduino_state()
             return True
         except Exception as e:
             print(f"❌ 串口连接失败 ({port}): {e}")
             self._speak("连接失败，请重新检查")
             return False
-
-    def _parse_init_response(self, resp: str):
-        """解析 INIT,S0:1,S1:0 连接状态报告"""
-        data = resp[5:]  # 去掉 'INIT,'
-        for pair in data.split(","):
-            if ':' not in pair:
-                continue
-            key, val = pair.split(":")
-            if key.startswith('S'):
-                idx = int(key[1:])
-                self.connected_steppers[idx] = (val == "1")
 
     def _sync_arduino_state(self):
         """查询 Arduino 当前状态并同步到本地"""
@@ -354,21 +325,9 @@ class StepperVoiceController:
 
     def _send_command(self, cmd: str, device_id: int = 0) -> Optional[int]:
         """发送串口命令，返回新角度或 None"""
-        # 脉冲命令步数限制检查
-        parts = cmd.split(',')
-        action = parts[0]
-        if action == 'P' and len(parts) >= 3:
-            steps = int(parts[2])
-            if abs(steps) > self.MAX_PULSE_STEPS:
-                print(f"❌ 脉冲步数超限: {steps} (最大±{self.MAX_PULSE_STEPS})")
-                self._speak(f"步数超限，最大{self.MAX_PULSE_STEPS}步")
-                return None
-            if abs(steps) < self.MIN_PULSE_STEPS:
-                print(f"❌ 脉冲步数不足: {steps}")
-                self._speak("步数不能为零")
-                return None
-
         if self.test_mode:
+            parts = cmd.split(',')
+            action = parts[0]
             actual_id = int(parts[1]) if len(parts) >= 2 else device_id
             value = int(parts[2]) if len(parts) >= 3 else 0
             speed = int(parts[3]) if len(parts) >= 4 else 5
@@ -392,9 +351,6 @@ class StepperVoiceController:
                 self.stepper_speeds[actual_id] = value
             elif action == 'Z':
                 self.stepper_running[actual_id] = False
-            elif action == 'P':
-                # 测试模式也模拟脉冲
-                self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] + value) % 360
             return self.stepper_angles[actual_id]
 
         if not self.serial_conn or not self.serial_conn.is_open:
@@ -422,15 +378,14 @@ class StepperVoiceController:
                 return int(parts[2])
             print(f"⚠️ 非预期步进响应: '{resp}'")
             return None
-        if resp.startswith("ERR,"):
-            err_parts = resp.split(",")
-            err_code = err_parts[1] if len(err_parts) > 1 else "??"
-            if err_code == "05" and len(err_parts) > 2:
-                dev_id = int(err_parts[2])
-                print(f"❌ 错误: 步进{dev_id}未连接")
-                self._speak(f"步进{dev_id}未连接")
-            else:
-                print(f"❌ 错误码: {resp}")
+        if resp.startswith("OK,"):
+            parts = resp.split(",")
+            if len(parts) == 3:
+                return int(parts[2])
+            print(f"⚠️ 非预期响应: '{resp}'")
+            return self.stepper_angles.get(device_id, 0)
+        elif resp.startswith("ERR,"):
+            print(f"❌ 错误码: {resp}")
             return self.stepper_angles.get(device_id, 0)
         else:
             print(f"⚠️ 非预期响应: '{resp}'")
@@ -613,15 +568,6 @@ class StepperVoiceController:
                     self._speak_and_log(entry, "执行失败")
 
         elif device_type == 'stepper':
-            # 检查电机是否已连接
-            if not self.connected_steppers.get(device_id, True):
-                print(f"❌ 步进{device_id}未连接，跳过执行")
-                self._speak_and_log(entry, f"步进{device_id}未连接")
-                entry["arduino_success"] = False
-                entry["arduino_error"] = f"步进{device_id}未连接"
-                self._write_log(entry)
-                return
-
             entry["arduino_sent"] = cmd_str
             new_angle = self._send_command(cmd_str, device_id)
             if new_angle is not None:
@@ -654,7 +600,6 @@ class StepperVoiceController:
             "stepper_angles": dict(self.stepper_angles),
             "stepper_running": dict(self.stepper_running),
             "stepper_speeds": dict(self.stepper_speeds),
-            "connected_steppers": dict(self.connected_steppers),
         }
         print(f"[E2E_STATUS] {json.dumps(status, ensure_ascii=False)}", flush=True)
 

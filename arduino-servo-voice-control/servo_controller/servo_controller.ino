@@ -1,7 +1,7 @@
 /*
- * 语音控制步进电机 - Arduino 固件 V5
+ * 语音控制步进电机 - Arduino 固件 V4
  * 硬件: Arduino Uno + 28BYJ-48 步进电机 (×2) + 按钮
- * 功能: 接收串口指令控制步进电机，支持绝对/相对角度、连续旋转、速度控制、脉冲步进
+ * 功能: 接收串口指令控制步进电机，支持绝对/相对角度、连续旋转、速度控制
  * 接线:
  *   - 步进 #0 IN1~IN4 -> D2,D3,D4,D5
  *   - 步进 #1 IN1~IN4 -> D6,D7,D8,D9
@@ -17,11 +17,6 @@ const int LED_PIN = 13;       // 状态 LED (板载)
 // ── 步进配置 ──
 #define STEPPER_COUNT 2
 #define STEPS_PER_REV 4096     // 28BYJ-48 半步模式每圈步数
-
-// 软件配置：电机连接状态（0=未连接, 1=已连接）
-#define STEPPER0_CONNECTED 1
-#define STEPPER1_CONNECTED 1
-
 const int STEPPER_PINS[STEPPER_COUNT][4] = {
   {2, 3, 4, 5},
   {6, 7, 8, 9}
@@ -37,7 +32,7 @@ const int STEP_SEQ[8][4] = {
   {0, 0, 0, 1}
 };
 
-// ── 串口协议 V5 (步进专用) ──
+// ── 串口协议 V4 (步进专用) ──
 const char CMD_STEPPER_ABS    = 'T';
 const char CMD_STEPPER_CW     = 'U';
 const char CMD_STEPPER_CCW    = 'V';
@@ -45,7 +40,6 @@ const char CMD_STEPPER_HOME   = 'W';
 const char CMD_STEPPER_CONT   = 'X';
 const char CMD_STEPPER_SPEED  = 'C';
 const char CMD_STEPPER_STOP   = 'Z';
-const char CMD_STEPPER_PULSE  = 'P';  // 新增: 脉冲步进
 const char CMD_BATCH_HOME     = 'D';
 const char CMD_QUERY_ALL      = 'E';
 const char CMD_STOP_ALL       = 'F';
@@ -58,7 +52,6 @@ int stepperAngle[STEPPER_COUNT];
 int stepperSpeed[STEPPER_COUNT];
 bool stepperRunning[STEPPER_COUNT];
 int stepperDir[STEPPER_COUNT];
-bool stepperConnected[STEPPER_COUNT];
 
 bool buttonPressed = false;
 unsigned long lastDebounceTime = 0;
@@ -130,10 +123,6 @@ void setup() {
   // 如需使用，取消下面注释:
   // pinMode(10, OUTPUT); pinMode(11, OUTPUT);
 
-  // 初始化连接状态（软件配置）
-  stepperConnected[0] = (STEPPER0_CONNECTED == 1);
-  stepperConnected[1] = (STEPPER1_CONNECTED == 1);
-
   for (int i = 0; i < STEPPER_COUNT; i++) {
     for (int p = 0; p < 4; p++) {
       pinMode(STEPPER_PINS[i][p], OUTPUT);
@@ -153,15 +142,6 @@ void setup() {
     digitalWrite(LED_PIN, LOW);
     delay(200);
   }
-
-  // 发送 INIT 连接状态报告
-  Serial.print("INIT,");
-  for (int i = 0; i < STEPPER_COUNT; i++) {
-    Serial.print("S"); Serial.print(i); Serial.print(":");
-    Serial.print(stepperConnected[i] ? "1" : "0");
-    if (i < STEPPER_COUNT - 1) Serial.print(",");
-  }
-  Serial.println();
 
   Serial.println("READY");
 }
@@ -272,18 +252,11 @@ void processCommand(String cmd) {
   int value = cmd.substring(secondComma + 1, thirdComma == -1 ? cmd.length() : thirdComma).toInt();
   int speed = (thirdComma == -1) ? 5 : cmd.substring(thirdComma + 1).toInt();
 
-  // 检查设备是否连接
-  if (devId >= 0 && devId < STEPPER_COUNT && !stepperConnected[devId]) {
-    Serial.print("ERR,05,");
-    Serial.println(devId);
-    return;
-  }
-
   // 步进命令
   if (action == CMD_STEPPER_ABS || action == CMD_STEPPER_CW ||
       action == CMD_STEPPER_CCW || action == CMD_STEPPER_HOME ||
       action == CMD_STEPPER_CONT || action == CMD_STEPPER_SPEED ||
-      action == CMD_STEPPER_STOP || action == CMD_STEPPER_PULSE) {
+      action == CMD_STEPPER_STOP) {
     if (devId < 0 || devId >= STEPPER_COUNT) {
       Serial.println("ERR,03");
       return;
@@ -334,9 +307,6 @@ void executeStepper(int id, char action, int value, int speed) {
       stepperDir[id] = 0;
       releaseStepper(id);
       break;
-    case CMD_STEPPER_PULSE:// P: 脉冲步进（value 可为负，负=逆时针）
-      stepStepper(id, value, speed);
-      break;
     default:
       Serial.println("ERR,04");
       return;
@@ -352,9 +322,7 @@ void executeStepper(int id, char action, int value, int speed) {
 
 void executeBatch(int angle) {
   for (int i = 0; i < STEPPER_COUNT; i++) {
-    if (stepperConnected[i]) {
-      moveStepperTo(i, angle, 5);
-    }
+    moveStepperTo(i, angle, 5);
   }
   sendAllStepperStatus();
 }

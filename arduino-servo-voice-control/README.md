@@ -1,21 +1,26 @@
-# 语音控制步进电机系统 V5
+# 语音控制步进电机系统 V4
 
 基于 Arduino + macOS 的语音控制系统，使用 **OpenAI Whisper** 离线语音识别 + **拼音归一化** 模糊匹配，实现高鲁棒性的步进电机语音控制。
 
-**V5 特性**: 纯步进双电机控制 + 拼音归一化同音字容错 + 可配置命名 + 批量指令 + 速度控制 + 连续旋转 + **脉冲步进（前进/后退 N步）** + **INIT 握手连接检测**。
+**V4 特性**: 纯步进双电机控制 + 拼音归一化同音字容错 + 可配置命名 + 批量指令 + 速度控制 + 连续旋转。
+
+## 近期变更（已对齐当前代码）
+
+- 默认步进命名已切换为：`0=张飞`，`1=赵云`（仍可在代码中自定义）。
+- 指令解析流程为：先 RegEx（拼音模糊匹配），失败后再调用 LLM fallback。
+- LLM 提示词已强化：纯“慢/中/快”优先识别为速度设置（`C`），并增强同音错字容错。
+- 文件批处理模式执行结束后会自动输出统计并生成 JSON 报告到 `logs/`。
 
 ## 功能特性
 
 - 🎤 离线语音识别（Whisper large 模型）
 - 📝 **拼音归一化**: 同音错字自动纠正（"不禁"→"步进", "国灵"→"归零"）
 - 🔧 步进电机精确定位（0-360°）与连续旋转
-- 🦶 **脉冲步进**: 前进/后退 N步（最大±5000步），支持速度组合
 - 🔊 语音反馈确认（TTS，macOS 原生 `say`）
 - 🔘 按钮触发语音识别
 - 📐 相对/绝对角度控制
 - 🎙️ 速度调节：慢/中/快
 - 🎛️ **多设备支持**: 2 个步进独立控制，支持自定义命名
-- 🔌 **连接检测**: 启动时 INIT 握手，自动标记未连接电机
 - 📤 **批量指令**: 全部归零 / 汇报状态 / 所有停止
 - 🤖 **双级解析**: RegEx（拼音模糊匹配）+ LLM fallback
 
@@ -123,7 +128,17 @@ uv run voice_controller.py --continuous
 
 # 文件批处理模式
 uv run voice_controller.py --file tests/e2e/test_commands_pinyin.txt
+
+# E2E 常用参数
+uv run voice_controller.py --text --one-shot --no-feedback --status-json
+uv run voice_controller.py --text --no-llm
 ```
+
+参数补充（简要）：
+- `--status-json`：每次执行后输出状态 JSON（E2E 读取）。
+- `--no-feedback`：禁用 TTS。
+- `--one-shot`：执行一条后退出。
+- `--no-llm`：只用正则解析，不调用 LLM。
 
 ## 语音指令
 
@@ -137,17 +152,6 @@ uv run voice_controller.py --file tests/e2e/test_commands_pinyin.txt
 | "停止" | 停止旋转 |
 | "归零" / "回零" | 回到0度位置 |
 | "全部归零" | 所有步进归零 |
-
-### 脉冲步进（新增）
-
-| 语音指令 | 动作 | 说明 |
-|---------|------|------|
-| "前进100步" / "后退50步" | 脉冲步进 | 正负脉冲控制 |
-| "正转200步" / "反转150步" | 脉冲步进 | 同前进/后退 |
-| "慢速前进300步" | 脉冲+速度 | 组合指令 |
-| "粗调前进500步" | 指定设备脉冲 | 设备+脉冲组合 |
-
-> 脉冲步数限制：最大 ±5000 步，零步会被拒绝。
 
 ### 速度控制
 
@@ -178,7 +182,7 @@ uv run voice_controller.py --file tests/e2e/test_commands_pinyin.txt
 | "庭止" | ting zhi | 停止 |
 | "顺序针" | shun shi zhen | 顺时针 |
 
-## 串口协议 V5
+## 串口协议 V4
 
 ### 命令格式
 
@@ -191,18 +195,15 @@ uv run voice_controller.py --file tests/e2e/test_commands_pinyin.txt
 | X | `X,id,direction,speed` | 连续旋转（1=CW, 2=CCW） |
 | C | `C,id,speed` | 设置速度（1-10） |
 | Z | `Z,id,0` | 停止 |
-| **P** | **`P,id,steps,speed`** | **脉冲步进（新增，steps 可为负）** |
 | D | `D,0` | 全部归零 |
 | E | `E` | 查询所有状态 |
 | F | `F` | 停止所有步进 |
 
 ### 响应格式
 
-- `INIT,S0:1,S1:0` - 启动时连接状态报告（新增）
 - `OKS,id,angle` - 步进命令成功
 - `ALL,S0:a,S1:b` - 所有步进状态
-- `ERR,05,id` - 步进未连接错误（新增）
-- `ERR,XX` - 其他错误码
+- `ERR,XX` - 错误码
 - `BTN_PRESSED` - 按钮按下事件
 - `READY` - Arduino 初始化完成
 
@@ -228,10 +229,9 @@ arduino-servo-voice-control/
 │   ├── llm_parser.py        # LLM 指令解析器
 │   └── pinyin_utils.py      # 拼音归一化 + 模糊匹配
 ├── servo_controller/
-│   └── servo_controller.ino # Arduino 固件（步进专用 V5）
+│   └── servo_controller.ino # Arduino 固件（步进专用 V4）
 ├── tests/e2e/
-│   ├── test_commands_pinyin.txt  # 同音字容错测试集
-│   └── test_phase7.txt           # Phase 7 脉冲步进测试集
+│   └── test_commands_pinyin.txt  # 同音字容错测试集
 ├── generate_test_commands.py    # 测试命令生成器
 ├── analyze_log.py               # 离线日志分析工具
 ├── pyproject.toml
@@ -258,7 +258,6 @@ python analyze_log.py logs/voice_controller_*.jsonl --json report.json --csv rep
 - [x] Phase 4: LLM 自然语言解析
 - [x] Phase 5: 批量处理 + 日志 + 测试工具
 - [x] Phase 6: 去舵机化 + 拼音归一化 + 命名变量
-- [x] **Phase 7: 脉冲步进 + INIT 握手 + 连接检测**
 
 ## 许可证
 
