@@ -281,7 +281,7 @@ class StepperVoiceController:
     def _find_arduino_port(self) -> Optional[str]:
         for port in serial.tools.list_ports.comports():
             dev = (port.device or '').lower()
-            if any(kw in dev for kw in ['usbmodem', 'acm']) and 'boot' not in dev:
+            if any(kw in dev for kw in ['usbmodem', 'usbserial', 'wchusbserial', 'acm']) and 'boot' not in dev:
                 return port.device
         return None
 
