@@ -48,7 +48,7 @@ class TestLLMIntegration(unittest.TestCase):
 
     def test_execute_parsed_command_stepper(self):
         """_execute_parsed_command 正确执行步进命令"""
-        self.ctrl.stepper_angles = {0: 0, 1: 0}
+        self.ctrl.stepper_angles = {i: 0 for i in range(ServoVoiceController.STEPPER_COUNT)}
         self.ctrl._execute_parsed_command(
             ("Z,0,0", "步进已停止", 0, "stepper", None)
         )

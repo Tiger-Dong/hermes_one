@@ -8,8 +8,10 @@
 
 - 默认步进命名已切换为：`0=张飞`，`1=赵云`（仍可在代码中自定义）。
 - 指令解析流程为：先 RegEx（拼音模糊匹配），失败后再调用 LLM fallback。
+- 输入处理链路已做小范围重构：解析、日志写入、批量命令执行、步进命令执行已拆分为独立辅助函数，代码更易读也更便于复用。
 - LLM 提示词已强化：纯“慢/中/快”优先识别为速度设置（`C`），并增强同音错字容错。
 - 文件批处理模式执行结束后会自动输出统计并生成 JSON 报告到 `logs/`。
+- 新增定向回归测试 `tests/test_voice_controller_flow.py`，覆盖 Regex 命中、LLM fallback、批量状态查询和步进状态更新。
 
 ## 功能特性
 
@@ -230,6 +232,8 @@ arduino-servo-voice-control/
 │   └── pinyin_utils.py      # 拼音归一化 + 模糊匹配
 ├── servo_controller/
 │   └── servo_controller.ino # Arduino 固件（步进专用 V4）
+├── tests/
+│   └── test_voice_controller_flow.py # 输入处理与执行分发的定向回归测试
 ├── tests/e2e/
 │   └── test_commands_pinyin.txt  # 同音字容错测试集
 ├── generate_test_commands.py    # 测试命令生成器

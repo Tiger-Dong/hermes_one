@@ -7,6 +7,7 @@ T3-02 测试: Python 串口通信改造
 import unittest
 import sys
 import os
+from unittest.mock import patch
 
 # 添加项目根目录到路径
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -22,11 +23,14 @@ class MockController(ServoVoiceController):
         self.test_mode = test_mode
         self.current_angle = 90
         self.current_angles = {0: 90, 1: 90}
-        self.stepper_angles = {0: 0, 1: 0}
-        self.stepper_speeds = {0: 5, 1: 5}
-        self.stepper_running = {0: False, 1: False}
+        self.stepper_angles = {i: 0 for i in range(ServoVoiceController.STEPPER_COUNT)}
+        self.stepper_speeds = {i: 5 for i in range(ServoVoiceController.STEPPER_COUNT)}
+        self.stepper_running = {i: False for i in range(ServoVoiceController.STEPPER_COUNT)}
+        self.board_count = 1
+        self.stepper_count = self.board_count * ServoVoiceController.BOARD_STEPPER_COUNT
         self.running = True
         self.serial_conn = None
+        self.serial_conns = {}
         self.whisper_model = None
         self.t2s = None
 
@@ -212,6 +216,11 @@ class TestSendStepperCommand(unittest.TestCase):
         result = self.ctrl._send_command("U,0,30,5")
         self.assertEqual(result, 20)  # 350+30=380 → 20
 
+    def test_blocking_stepper_command_timeout_estimate(self):
+        """阻塞式步进命令应获得足够串口等待时间"""
+        timeout = self.ctrl._estimate_serial_timeout("U,0,30,5", 0)
+        self.assertGreater(timeout, 2.0)
+
 
 class TestParseStepperResponse(unittest.TestCase):
     """测试 _parse_response 步进响应 — V3"""
@@ -296,6 +305,33 @@ class TestProtocolIntegration(unittest.TestCase):
         """错误处理完整往返"""
         resp = self._simulate_roundtrip("R,2,30")
         self.assertEqual(resp, "ERR,03")
+
+
+class TestPortConnection(unittest.TestCase):
+    """测试串口候选端口重试逻辑"""
+
+    def setUp(self):
+        self.ctrl = MockController(test_mode=False)
+
+    def test_connect_skips_invalid_candidate(self):
+        class FakeSerial:
+            def __init__(self):
+                self.timeout = 2
+                self.is_open = True
+
+            def readline(self):
+                return b"READY\n"
+
+        fake_serial = FakeSerial()
+
+        with patch.object(self.ctrl, '_find_arduino_ports', return_value=['/dev/cu.bad', '/dev/cu.good']):
+            with patch('voice_controller.serial.Serial', side_effect=[OSError(22, 'Invalid argument'), fake_serial]):
+                with patch.object(self.ctrl, '_speak'):
+                    with patch.object(self.ctrl, '_sync_arduino_state'):
+                        self.assertTrue(self.ctrl._connect_serial())
+
+        self.assertEqual(self.ctrl.board_count, 1)
+        self.assertIs(self.ctrl.serial_conns[0], fake_serial)
 
 
 if __name__ == '__main__':

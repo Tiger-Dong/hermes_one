@@ -34,9 +34,9 @@ class MockController(ServoVoiceController):
         self.test_mode = test_mode
         self.current_angle = 90
         self.current_angles = {0: 90, 1: 90}
-        self.stepper_angles = {0: 0, 1: 0}
-        self.stepper_speeds = {0: 5, 1: 5}
-        self.stepper_running = {0: False, 1: False}
+        self.stepper_angles = {i: 0 for i in range(ServoVoiceController.STEPPER_COUNT)}
+        self.stepper_speeds = {i: 5 for i in range(ServoVoiceController.STEPPER_COUNT)}
+        self.stepper_running = {i: False for i in range(ServoVoiceController.STEPPER_COUNT)}
         self.running = True
         self.serial_conn = None
         self.whisper_model = MockWhisperModel(whisper_text)
@@ -91,6 +91,17 @@ class TestPipelineRunner(unittest.TestCase):
     def test_pipeline_empty_whisper(self):
         """Whisper 返回空结果"""
         ctrl = MockController(whisper_text="")
+        runner = PipelineRunner(ctrl, suppress_tts=True)
+
+        result = runner.run(self.wav_path)
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error, "whisper_empty")
+        self.assertEqual(result.recognized_text, "")
+
+    def test_pipeline_filters_hallucinated_promo_text(self):
+        """Whisper 返回常见宣传套话时应视为无效识别"""
+        ctrl = MockController(whisper_text="关注订阅点赞收藏转发")
         runner = PipelineRunner(ctrl, suppress_tts=True)
 
         result = runner.run(self.wav_path)

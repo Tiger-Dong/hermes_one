@@ -243,6 +243,10 @@ class StepperCommandMatcher:
         ("xiang you", "U", True, True, None),
         # 相对逆时针
         ("ni shi zhen", "V", True, True, None),
+        ("ji shi zhen", "V", True, True, None),
+        ("yi shi zhen", "V", True, True, None),
+        ("lei shi zhen", "V", True, True, None),
+        ("li shi zhen", "V", True, True, None),
         ("xiang zuo", "V", True, True, None),
         # 连续正转
         ("zheng zhuan", "X", False, True, 1),
@@ -271,44 +275,68 @@ class StepperCommandMatcher:
         ("suo you ting zhi", "F", None, "全部停止"),
     ]
 
-    def __init__(self, stepper_names: dict):
+    def __init__(self, stepper_names: dict, stepper_aliases: Optional[dict] = None):
         """
         Args:
             stepper_names: 步进命名映射，如 {0: "粗调", 1: "细调"}
                            必须传入，不再内置默认值。
+            stepper_aliases: 可选别名映射，如 {1: ["照云"], 5: ["右照云"]}
         """
         if not stepper_names:
             raise ValueError("stepper_names 不能为空，请从 voice_controller.STEPPER_NAMES 传入")
         self.stepper_names = dict(stepper_names)
+        self.stepper_ids = sorted(self.stepper_names.keys())
+        raw_aliases = stepper_aliases or {}
+        self.stepper_aliases = {
+            dev_id: [alias for alias in raw_aliases.get(dev_id, []) if alias]
+            for dev_id in self.stepper_ids
+        }
 
         # 预计算名称的拼音，用于快速匹配
         self._name_pinyins = {}
         for dev_id, name in self.stepper_names.items():
             self._name_pinyins[dev_id] = to_pinyin(name)
 
+        self._alias_pinyins = {}
+        for dev_id in self.stepper_ids:
+            aliases = self.stepper_aliases.get(dev_id, [])
+            self._alias_pinyins[dev_id] = [to_pinyin(alias) for alias in aliases]
+
         # 也包含默认编号呼称的拼音
-        self._id_pinyins = {
-            0: to_pinyin("一号"),
-            1: to_pinyin("二号"),
-        }
+        default_id_names = ["一号", "二号", "三号", "四号", "五号", "六号"]
+        self._id_pinyins = {}
+        for dev_id in self.stepper_ids:
+            label = default_id_names[dev_id] if dev_id < len(default_id_names) else f"{dev_id + 1}号"
+            self._id_pinyins[dev_id] = to_pinyin(label)
 
         # 各设备的当前速度和方向（由 voice_controller 更新）
-        self.current_speeds = {0: 5, 1: 5}
-        self.current_dirs = {0: 1, 1: 1}  # 1=CW, 2=CCW
+        self.current_speeds = {dev_id: 5 for dev_id in self.stepper_ids}
+        self.current_dirs = {dev_id: 1 for dev_id in self.stepper_ids}  # 1=CW, 2=CCW
 
     def _find_device_window(self, text_tokens: list[str]) -> tuple[int, Optional[tuple[int, int]]]:
         """定位设备提及窗口，返回 (device_id, window)。"""
         best_id = 0
         best_window = None
         best_score = 0.0
+        best_kw_len = 0
+
+        def update_best(dev_id: int, hit: Optional[tuple[int, int, float]]):
+            nonlocal best_id, best_window, best_score, best_kw_len
+            if not hit:
+                return
+            kw_len = hit[1] - hit[0] + 1
+            if hit[2] > best_score or (hit[2] == best_score and kw_len > best_kw_len):
+                best_score = hit[2]
+                best_kw_len = kw_len
+                best_id = dev_id
+                best_window = (hit[0], hit[1])
 
         # 自定义名称优先
         for dev_id, name_py in self._name_pinyins.items():
-            hit = _best_window_match(text_tokens, name_py, threshold=0.8)
-            if hit and hit[2] > best_score:
-                best_score = hit[2]
-                best_id = dev_id
-                best_window = (hit[0], hit[1])
+            update_best(dev_id, _best_window_match(text_tokens, name_py, threshold=0.8))
+
+            for alias_py in self._alias_pinyins.get(dev_id, []):
+                update_best(dev_id, _best_window_match(text_tokens, alias_py, threshold=0.8))
 
         # 编号称呼作为补充
         for dev_id, id_py in self._id_pinyins.items():
@@ -413,6 +441,14 @@ class StepperCommandMatcher:
                 best_sim = sim
                 best_id = dev_id
 
+            for alias_py in self._alias_pinyins.get(dev_id, []):
+                sim = pinyin_similarity(text_pinyin, alias_py)
+                if fuzzy_contains(text_pinyin, alias_py, threshold=0.85):
+                    return dev_id
+                if sim > best_sim and sim > 0.5:
+                    best_sim = sim
+                    best_id = dev_id
+
         # 检查编号称呼
         for dev_id, id_py in self._id_pinyins.items():
             if fuzzy_contains(text_pinyin, id_py, threshold=0.85):
@@ -500,6 +536,16 @@ class StepperCommandMatcher:
                 self.current_dirs[device_id] = default_value
 
             direction = self.current_dirs.get(device_id, default_value or 1)
+
+            # 带显式角度/步数的“旋转”更像相对运动，而不是无限连续旋转。
+            if angle > 0:
+                relative_action = "V" if direction == 2 else "U"
+                cmd_str = f"{relative_action},{device_id},{angle},{speed}"
+                unit_suffix = "步" if angle_unit == "step" else "度"
+                dir_desc = "逆时针" if direction == 2 else "顺时针"
+                desc = f"{device_name}{dir_desc}{angle}{unit_suffix}"
+                return (cmd_str, desc, device_id, "stepper", speed)
+
             cmd_str = f"{action},{device_id},{direction},{speed}"
             dir_desc = "正转" if direction == 1 else "反转"
             desc = f"{device_name}{dir_desc}"

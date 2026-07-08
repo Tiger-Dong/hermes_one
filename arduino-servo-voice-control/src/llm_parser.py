@@ -29,17 +29,29 @@ class LLMCommandParser:
         api_key: Optional[str] = None,
         model: Optional[str] = None,
         stepper_names: Optional[dict] = None,
+        stepper_aliases: Optional[dict] = None,
     ):
         self.base_url = base_url or os.getenv("MLX_BASE_URL", self.DEFAULT_BASE_URL)
         self.api_key = api_key or os.getenv("MLX_API_KEY", self.DEFAULT_API_KEY)
         self.model = model or os.getenv("MLX_MODEL", self.DEFAULT_MODEL)
         self.stepper_names = stepper_names or dict(self.DEFAULT_STEPPER_NAMES)
+        self.stepper_aliases = stepper_aliases or {}
         self.client: Optional[OpenAI] = None
         self.available = False
         self._init_client()
 
     def _build_system_prompt(self) -> str:
         """根据当前步进命名动态生成 SYSTEM_PROMPT"""
+        device_lines = []
+        for dev_id in sorted(self.stepper_names.keys()):
+            name = self.stepper_names.get(dev_id, f"步进{dev_id}")
+            cn_id = dev_id + 1
+            aliases = self.stepper_aliases.get(dev_id, [])
+            alias_text = f"; aliases: {'/'.join(aliases)}" if aliases else ""
+            device_lines.append(
+                f"- Stepper #{dev_id} ({cn_id}号步进/{name}{alias_text}) — angle range 0-360°, supports continuous rotation"
+            )
+
         n0 = self.stepper_names.get(0, "一号")
         n1 = self.stepper_names.get(1, "二号")
 
@@ -48,8 +60,7 @@ Output ONLY a raw JSON object. ABSOLUTELY NO other text, no thinking, no explana
 Start your response with {{ and end with }}. Nothing before or after the JSON.
 
 ## Available devices
-- Stepper #0 (一号步进/{n0}) — angle range 0-360°, supports continuous rotation
-- Stepper #1 (二号步进/{n1}) — angle range 0-360°, supports continuous rotation
+{chr(10).join(device_lines)}
 
 ## Serial protocol commands
 - T=abs angle, U=rel CW, V=rel CCW, W=home, X=continuous rotation, C=set speed, Z=stop
@@ -79,7 +90,7 @@ The system converts Chinese to pinyin before parsing, so:
 - "正传" and "正转" both become "zheng zhuan" → both mean CW rotation
 - "国灵" and "归零" both become "gui ling" → both mean home/zero
 
-Device reference: "1号"/"一号"/"1" all mean device_id=0; "2号"/"二号"/"2" mean device_id=1
+Device reference: "1号"/"一号"/"1" all mean device_id=0; "2号"/"二号"/"2" mean device_id=1; "3号"/"三号"/"3" mean device_id=2; "4号"/"四号"/"4" mean device_id=3; "5号"/"五号"/"5" mean device_id=4; "6号"/"六号"/"6" mean device_id=5
 Also "{n0}" means device_id=0 and "{n1}" means device_id=1.
 
 Common speech errors:

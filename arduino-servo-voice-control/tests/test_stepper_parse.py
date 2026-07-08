@@ -15,15 +15,17 @@ import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from voice_controller import ServoVoiceController
+from src.pinyin_utils import StepperCommandMatcher
 
 
 # 避免加载 Whisper ，用 __new__ 跳过 __init__
 def _make_controller():
     ctrl = object.__new__(ServoVoiceController)
     ctrl.current_angles = {0: 90, 1: 90}
-    ctrl.stepper_angles = {0: 0, 1: 0}
-    ctrl.stepper_speeds = {0: 5, 1: 5}
-    ctrl.stepper_running = {0: False, 1: False}
+    ctrl.stepper_angles = {i: 0 for i in range(ServoVoiceController.STEPPER_COUNT)}
+    ctrl.stepper_speeds = {i: 5 for i in range(ServoVoiceController.STEPPER_COUNT)}
+    ctrl.stepper_running = {i: False for i in range(ServoVoiceController.STEPPER_COUNT)}
+    ctrl.matcher = StepperCommandMatcher(ServoVoiceController.STEPPER_NAMES)
     return ctrl
 
 
@@ -181,6 +183,24 @@ class TestParseCommandStepper(unittest.TestCase):
     def test_stepper_2_continuous(self):
         result = self.ctrl._parse_command('二号步进正转')
         self.assertEqual(result, ('X,1,1,5', '二号步进开始正转', 1, 'stepper', 5))
+
+    def test_rotate_with_angle_prefers_relative(self):
+        result = self.ctrl._parse_command('张飞旋转30度')
+        self.assertEqual(result, ('U,0,30,5', '张飞顺时针30度', 0, 'stepper', 5))
+
+    def test_reverse_rotate_with_angle_prefers_relative(self):
+        result = self.ctrl._parse_command('赵云反转30度')
+        self.assertEqual(result, ('V,1,30,5', '赵云逆时针30度', 1, 'stepper', 5))
+
+    def test_counterclockwise_noise_variants(self):
+        self.assertEqual(
+            self.ctrl._parse_command('张飞历史针旋转30度'),
+            ('V,0,30,5', '张飞逆时针30度', 0, 'stepper', 5),
+        )
+        self.assertEqual(
+            self.ctrl._parse_command('张飞一时针旋转30度'),
+            ('V,0,30,5', '张飞逆时针30度', 0, 'stepper', 5),
+        )
 
 
 class TestParseCommandBatchV3(unittest.TestCase):
