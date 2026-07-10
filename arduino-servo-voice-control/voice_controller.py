@@ -511,6 +511,38 @@ class StepperVoiceController:
 
         return ports
 
+    def _probe_serial_connection(self, port: str) -> tuple[Optional[serial.Serial], Optional[str]]:
+        """打开串口并用 READY 或只读状态查询确认面板可用。"""
+        try:
+            conn = serial.Serial(port=port, baudrate=self.BAUDRATE, timeout=2, write_timeout=2)
+        except Exception as exc:
+            return None, f"{port}: {exc}"
+
+        try:
+            time.sleep(2.5)
+            startup = conn.readline().decode(errors='ignore').strip()
+            if startup == "READY":
+                return conn, None
+
+            if startup:
+                print(f"⚠️ {port} 启动响应非 READY: '{startup}'")
+
+            conn.write(b'E\n')
+            status = self._read_command_response(conn, -1, self.SERIAL_RESPONSE_MIN_TIMEOUT + 1.0)
+            if status.startswith("ALL,"):
+                print(f"ℹ️ {port} 未返回 READY，但状态查询可用")
+                return conn, None
+
+            conn.close()
+            detail = startup or status or "无响应"
+            return None, f"{port}: 握手失败 ({detail})"
+        except Exception as exc:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return None, f"{port}: {exc}"
+
     def _connect_serial(self) -> bool:
         if self.test_mode:
             print("🧪 测试模式")
@@ -530,22 +562,17 @@ class StepperVoiceController:
         errors: list[str] = []
         try:
             self.serial_conns = {}
+            print(f"🔎 候选串口: {', '.join(ports)}")
             board_id = 0
             for port in ports:
                 if board_id >= requested_boards:
                     break
-                try:
-                    conn = serial.Serial(port=port, baudrate=self.BAUDRATE, timeout=2, write_timeout=2)
-                except Exception as exc:
-                    errors.append(f"{port}: {exc}")
-                    continue
                 print(f"⏳ 等待 Arduino 面板 {board_id} 初始化...")
-                time.sleep(2.5)
-                resp = conn.readline().decode().strip()
-                if resp == "READY":
-                    print(f"✅ 面板 {board_id} 已连接 ({port})")
-                else:
-                    print(f"⚠️ 面板 {board_id} 非预期响应: '{resp}'")
+                conn, error = self._probe_serial_connection(port)
+                if conn is None:
+                    errors.append(error or f"{port}: 未知错误")
+                    continue
+                print(f"✅ 面板 {board_id} 已连接 ({port})")
                 self.serial_conns[board_id] = conn
                 board_id += 1
 
@@ -553,6 +580,9 @@ class StepperVoiceController:
                 for err in errors:
                     print(f"❌ 串口连接失败: {err}")
                 return False
+
+            for err in errors:
+                print(f"⚠️ 已跳过串口: {err}")
 
             self.board_count = len(self.serial_conns)
             self.stepper_count = self.board_count * self.BOARD_STEPPER_COUNT
