@@ -74,14 +74,22 @@ Arduino Uno
 
 ## 软件安装
 
-### 1. 安装 Python 依赖
+### 1. 安装系统依赖
+
+`PyAudio` 在 macOS 上需要 `portaudio` 头文件和动态库。首次安装前先执行：
+
+```bash
+brew install portaudio
+```
+
+### 2. 安装 Python 依赖
 
 ```bash
 cd arduino-servo-voice-control
 uv sync
 ```
 
-### 2. 预下载 Whisper 模型（推荐）
+### 3. 预下载 Whisper 模型（推荐）
 
 ```bash
 uv run install_whisper_model.py
@@ -89,7 +97,7 @@ uv run install_whisper_model.py
 
 > 首次下载后模型会自动缓存到 `~/.cache/whisper/`，后续启动直接使用。
 
-### 3. 上传 Arduino 固件
+### 4. 上传 Arduino 固件
 
 ```bash
 # 打开 Arduino IDE
@@ -98,7 +106,7 @@ uv run install_whisper_model.py
 # 上传到每一块 Arduino Uno（多板时每块都烧录同一个固件）
 ```
 
-### 4. (可选) 配置本地 LLM 解析
+### 5. (可选) 配置本地 LLM 解析
 
 系统支持使用本地 MLX LLM 解析自然语言指令，替代正则表达式解析。
 
