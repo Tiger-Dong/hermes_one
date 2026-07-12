@@ -1,127 +1,79 @@
 #!/usr/bin/env python3
 """
-语音控制步进电机 - 语音控制器 (使用 Whisper 离线语音识别 + 拼音归一化)
+Text-first stepper motor controller.
 
-运行在 macOS 端，通过 USB 串口与 Arduino 通信。
-按钮触发 -> Whisper 录音识别 -> 拼音归一化 -> 模糊匹配解析 -> 串口控制步进 -> TTS 语音反馈
-
-使用:
-    uv run voice_controller.py              # 正常模式（按钮触发）
-    uv run voice_controller.py --text       # 文本测试模式（无需语音）
-    uv run voice_controller.py --test       # 模拟模式（无 Arduino）
-    uv run voice_controller.py --continuous # 连续监听模式（无需按钮）
+Design goals:
+- No Whisper / microphone path.
+- No Arduino button press path.
+- Read commands from stdin (interactive) or --file (batch).
+- Stable "Step N" mapping across restarts via persisted board-slot binding.
+- English command grammar (case-insensitive):
+  Step 1 rotate clockwise 20 degrees quickly
+  step two move backward 100 steps slowly
+  step 3 stop
 """
 
+import argparse
+import json
 import os
+import re
+import signal
 import sys
 import time
-import signal
-import argparse
-import tempfile
-import wave
-import re
-import json
-import subprocess
-import platform
 from datetime import datetime
-from typing import Optional
 from pathlib import Path
+from typing import Optional
 
-import numpy as np
-import pyaudio
 import serial
 import serial.tools.list_ports
-import pyttsx3
-import whisper
-import opencc
-
-from src.llm_parser import LLMCommandParser
-from src.pinyin_utils import StepperCommandMatcher, to_pinyin
 
 
 class StepperVoiceController:
-    """语音控制步进电机控制器 - Whisper 离线语音识别 + 拼音归一化"""
-
-    # 串口配置
     BAUDRATE = 115200
     BOARD_STEPPER_COUNT = 2
-    BOARD_COUNT = 3
-    STEPPER_COUNT = BOARD_STEPPER_COUNT * BOARD_COUNT
-    STEPS_PER_REV = 4096
+    MAX_BOARD_COUNT = 3
+    MAX_STEPPERS = MAX_BOARD_COUNT * BOARD_STEPPER_COUNT
+
     SERIAL_READ_SLICE = 0.2
     SERIAL_RESPONSE_MARGIN = 1.0
     SERIAL_RESPONSE_MIN_TIMEOUT = 2.0
+    STEPS_PER_REV = 4096
+
     PORT_INCLUDE_KEYWORDS = (
-        'arduino',
-        'usbmodem',
-        'usbserial',
-        'wchusbserial',
-        'ch340',
-        'wch',
-        'cp210',
-        'ftdi',
-        'usb serial',
-        'usb-serial',
-        'slab_usbtouart',
-        'acm',
+        "arduino",
+        "usbmodem",
+        "usbserial",
+        "wchusbserial",
+        "ch340",
+        "wch",
+        "cp210",
+        "ftdi",
+        "usb serial",
+        "usb-serial",
+        "slab_usbtouart",
+        "acm",
     )
     PORT_EXCLUDE_KEYWORDS = (
-        'boot',
-        'bluetooth',
-        'incoming-port',
-        'incoming port',
-        'debug-console',
-        'debug console',
+        "boot",
+        "bluetooth",
+        "incoming-port",
+        "incoming port",
+        "debug-console",
+        "debug console",
     )
 
-    # Whisper 配置
-    WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL_NAME", "large")
-    WHISPER_LANGUAGE = "zh"
-
-    # 录音配置
-    CHUNK = 1024
-    FORMAT = pyaudio.paInt16
-    CHANNELS = 1
-    RATE = 16000
-
-    # 静音检测
-    SILENCE_THRESHOLD = 500
-    SILENCE_DURATION = 1.5
-    MAX_RECORDING = 20
-    MIN_VOICED_FRAMES = 3
-
-    # Whisper 抗幻觉配置
-    WHISPER_NO_SPEECH_THRESHOLD = 0.6
-    WHISPER_LOGPROB_THRESHOLD = -1.0
-    WHISPER_COMPRESSION_RATIO_THRESHOLD = 2.4
-    WHISPER_TEMPERATURE = 0.0
-    WHISPER_HALLUCINATION_PATTERNS = (
-        "关注",
-        "订阅",
-        "点赞",
-        "转发",
-        "收藏",
-        "谢谢观看",
-        "感谢观看",
-        "下期见",
-    )
-
-    # 步进命名配置（可修改）
-    STEPPER_NAMES = {
-        0: "张飞",
-        1: "赵云",
-        2: "前张飞",
-        3: "前赵云",
-        4: "右张飞",
-        5: "右赵云",
+    SPEED_WORDS = {
+        "quickly": 9,
+        "slowly": 2,
     }
-    STEPPER_ALIASES = {
-        0: ["章飞"],
-        1: ["照云"],
-        2: ["前章飞"],
-        3: ["前照云"],
-        4: ["右章飞", "又张飞"],
-        5: ["右照云", "又赵云"],
+
+    NUMBER_WORDS = {
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
     }
 
     def __init__(
@@ -130,59 +82,30 @@ class StepperVoiceController:
         status_json: bool = False,
         no_feedback: bool = False,
         one_shot: bool = False,
-        no_llm: bool = False,
-        text_mode: bool = False,
         file_path: Optional[str] = None,
         board_count: Optional[int] = None,
     ):
         self.test_mode = test_mode
-        self.text_mode = text_mode
         self.file_path = file_path
         self.status_json = status_json
         self.no_feedback = no_feedback
         self.one_shot = one_shot
-        self.no_llm = no_llm
-        self.board_count = self._resolve_board_count(board_count)
-        self.stepper_count = self.board_count * self.BOARD_STEPPER_COUNT
-
-        # 步进状态
-        self.stepper_angles = {i: 0 for i in range(self.STEPPER_COUNT)}
-        self.stepper_speeds = {i: 5 for i in range(self.STEPPER_COUNT)}
-        self.stepper_running = {i: False for i in range(self.STEPPER_COUNT)}
+        self.requested_board_count = self._resolve_board_count(board_count)
 
         self.running = True
-        self.serial_conn: Optional[serial.Serial] = None
         self.serial_conns: dict[int, serial.Serial] = {}
-        self.whisper_model = None
-        self.t2s = opencc.OpenCC('t2s')
-        self.macos_tts_voice: Optional[str] = None
+        self.port_to_slot: dict[str, int] = {}
 
-        # 拼音指令匹配器
-        self.matcher = StepperCommandMatcher(self.STEPPER_NAMES, self.STEPPER_ALIASES)
+        # Runtime state by logical step id (0-based)
+        self.stepper_count = self.requested_board_count * self.BOARD_STEPPER_COUNT
+        self.stepper_angles = {i: 0 for i in range(self.MAX_STEPPERS)}
+        self.stepper_speeds = {i: 5 for i in range(self.MAX_STEPPERS)}
+        self.stepper_running = {i: False for i in range(self.MAX_STEPPERS)}
 
-        # LLM 解析器
-        if not self.no_llm:
-            self.llm_parser = LLMCommandParser(
-                stepper_names=self.STEPPER_NAMES,
-                stepper_aliases=self.STEPPER_ALIASES,
-            )
-        else:
-            self.llm_parser = None
+        self.mapping_file = Path("config") / "stepper_mapping.json"
+        self.mapping_data = self._load_mapping_file()
 
-        # TTS
-        if not self.no_feedback:
-            self.tts = pyttsx3.init()
-            self._setup_tts()
-        else:
-            self.tts = None
-
-        # Whisper 模型（非文本模式）
-        if not self.text_mode and not self.file_path:
-            self._load_whisper_model()
-
-        # 日志系统
         self.log_file: Optional[Path] = None
-        self.log_entries: list[dict] = []
         self.command_seq = 0
         self.session_start_time = time.time()
         self._init_logging()
@@ -192,39 +115,111 @@ class StepperVoiceController:
 
     def _resolve_board_count(self, board_count: Optional[int]) -> int:
         if board_count is not None:
-            return max(1, min(board_count, self.BOARD_COUNT))
-
+            return max(1, min(board_count, self.MAX_BOARD_COUNT))
         env_board_count = os.getenv("ARDUINO_BOARD_COUNT")
         if env_board_count:
             try:
-                return max(1, min(int(env_board_count), self.BOARD_COUNT))
+                return max(1, min(int(env_board_count), self.MAX_BOARD_COUNT))
             except ValueError:
                 pass
-
-        return self.BOARD_COUNT
+        return self.MAX_BOARD_COUNT
 
     def _signal_handler(self, signum, frame):
+        del signum, frame
         self.running = False
 
-    # ─── 日志系统 ───
+    # ---- mapping persistence ----
+
+    def _default_mapping_data(self) -> dict:
+        return {
+            "version": 1,
+            "slots": {str(i): None for i in range(self.MAX_BOARD_COUNT)},
+            "port_assignments": {},
+            "updated_at": datetime.now().isoformat(),
+        }
+
+    def _load_mapping_file(self) -> dict:
+        self.mapping_file.parent.mkdir(exist_ok=True)
+        if not self.mapping_file.exists():
+            data = self._default_mapping_data()
+            self._save_mapping_file(data)
+            return data
+        try:
+            data = json.loads(self.mapping_file.read_text(encoding="utf-8"))
+            if "slots" not in data or "port_assignments" not in data:
+                raise ValueError("invalid mapping file structure")
+            return data
+        except Exception:
+            data = self._default_mapping_data()
+            self._save_mapping_file(data)
+            return data
+
+    def _save_mapping_file(self, data: dict):
+        data["updated_at"] = datetime.now().isoformat()
+        self.mapping_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _make_port_fingerprint(self, port) -> str:
+        vid = getattr(port, "vid", None)
+        pid = getattr(port, "pid", None)
+        serial_number = getattr(port, "serial_number", None)
+        location = getattr(port, "location", None)
+        if serial_number:
+            return f"sn:{serial_number}"
+        if vid is not None and pid is not None and location:
+            return f"vidpidloc:{vid:04x}:{pid:04x}:{location}"
+        if vid is not None and pid is not None:
+            return f"vidpiddev:{vid:04x}:{pid:04x}:{getattr(port, 'device', '')}"
+        return f"dev:{getattr(port, 'device', '')}"
+
+    def _assign_slot_for_port(self, device: str, fingerprint: str) -> int:
+        slots = self.mapping_data["slots"]
+        assignments = self.mapping_data["port_assignments"]
+
+        known = assignments.get(fingerprint)
+        if known is not None:
+            slot = int(known)
+            slots[str(slot)] = {
+                "fingerprint": fingerprint,
+                "last_device": device,
+            }
+            return slot
+
+        used_slots = {int(v) for v in assignments.values() if isinstance(v, int) or str(v).isdigit()}
+        for slot in range(self.MAX_BOARD_COUNT):
+            if slot not in used_slots:
+                assignments[fingerprint] = slot
+                slots[str(slot)] = {
+                    "fingerprint": fingerprint,
+                    "last_device": device,
+                }
+                return slot
+
+        # No free slot: keep deterministic but explicit.
+        slot = 0
+        assignments[fingerprint] = slot
+        slots[str(slot)] = {
+            "fingerprint": fingerprint,
+            "last_device": device,
+        }
+        print("⚠️ 映射槽位已满，已复用 slot 0，请检查 config/stepper_mapping.json")
+        return slot
+
+    # ---- logging ----
 
     def _init_logging(self):
-        """初始化日志系统，创建日志文件"""
         logs_dir = Path("logs")
         logs_dir.mkdir(exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.log_file = logs_dir / f"voice_controller_{timestamp}.jsonl"
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.log_file = logs_dir / f"voice_controller_{ts}.jsonl"
         print(f"📝 日志文件: {self.log_file}")
 
     def _new_log_entry(self, raw_command: str) -> dict:
-        """创建新的日志条目"""
         self.command_seq += 1
         return {
             "timestamp": datetime.now().isoformat(),
             "seq": self.command_seq,
             "raw_command": raw_command,
-            "pinyin": to_pinyin(raw_command),
-            "parser_type": None,
+            "parser_type": "regex",
             "parse_start_time": None,
             "parse_end_time": None,
             "parse_duration_ms": None,
@@ -242,377 +237,162 @@ class StepperVoiceController:
         }
 
     def _write_log(self, entry: dict):
-        """将日志条目写入文件"""
         try:
-            with open(self.log_file, "a", encoding="utf-8") as f:
+            with self.log_file.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except Exception as e:
             print(f"⚠️ 日志写入失败: {e}")
 
-    def _speak_and_log(self, entry: dict, text: str):
-        """TTS 播报并记录到日志"""
-        entry["tts_messages"].append(text)
-        self._speak(text)
-
-    # ─── TTS ───
-    def _setup_tts(self):
-        if self.tts is None:
-            return
-        self.macos_tts_voice = self._detect_macos_tts_voice()
-        self.tts.setProperty('rate', 180)
-        self.tts.setProperty('volume', 0.9)
-        for v in self.tts.getProperty('voices'):
-            if any(kw in v.name.lower() for kw in ['tingting', 'sinji', 'meijia', 'zh', 'zh-cn']):
-                self.tts.setProperty('voice', v.id)
-                print(f"✅ TTS 语音: {v.name}")
-                if self.macos_tts_voice is None:
-                    self.macos_tts_voice = v.name
-                break
-
-        if platform.system() == "Darwin" and self.macos_tts_voice:
-            print(f"✅ macOS TTS 语音: {self.macos_tts_voice}")
-
-    def _detect_macos_tts_voice(self) -> Optional[str]:
-        if platform.system() != "Darwin":
-            return None
-
-        preferred = os.getenv("MACOS_TTS_VOICE")
-        if preferred:
-            return preferred
-
-        try:
-            result = subprocess.run(
-                ["say", "-v", "?"],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-        except Exception:
-            return None
-
-        available = set()
-        for line in result.stdout.splitlines():
-            parts = line.split()
-            if parts:
-                available.add(parts[0])
-
-        for voice in ["Tingting", "Meijia", "Sin-Ji"]:
-            if voice in available:
-                return voice
-
-        return None
-
-    # ─── Whisper 语音识别 ───
-
-    def _load_whisper_model(self):
-        print(f"🤖 加载 Whisper 模型 ({self.WHISPER_MODEL_NAME})...")
-        try:
-            self.whisper_model = whisper.load_model(self.WHISPER_MODEL_NAME)
-            print("✅ Whisper 加载完成")
-        except Exception as e:
-            print(f"❌ 模型加载失败: {e}")
-            sys.exit(1)
-
-    def _record_audio(self) -> Optional[str]:
-        pa = pyaudio.PyAudio()
-        stream = pa.open(
-            format=self.FORMAT, channels=self.CHANNELS, rate=self.RATE,
-            input=True, frames_per_buffer=self.CHUNK,
-        )
-        frames = []
-        silent_frames = 0
-        voiced_frames = 0
-        start_time = time.time()
-        print("🎤 正在录音... (说完后暂停自动结束)")
-
-        try:
-            while self.running:
-                if time.time() - start_time > self.MAX_RECORDING:
-                    print("⏱ 录音超时")
-                    break
-
-                data = stream.read(self.CHUNK)
-                frames.append(data)
-                rms = np.sqrt(np.mean(np.frombuffer(data, np.int16).astype(np.float32) ** 2))
-
-                if rms < self.SILENCE_THRESHOLD:
-                    silent_frames += 1
-                    if silent_frames * (self.CHUNK / self.RATE) >= self.SILENCE_DURATION:
-                        print("🔇 检测到静音")
-                        break
-                else:
-                    silent_frames = 0
-                    voiced_frames += 1
-        finally:
-            stream.stop_stream()
-            stream.close()
-            pa.terminate()
-
-        if voiced_frames < self.MIN_VOICED_FRAMES:
-            print("🔇 有效语音过短，跳过识别")
-            return None
-
-        return self._whisper_transcribe(frames) if frames else None
-
-    def _whisper_transcribe(self, frames: list[bytes]) -> Optional[str]:
-        if not self.whisper_model:
-            return None
-        fd, wav_path = tempfile.mkstemp(suffix='.wav')
-        os.close(fd)
-        try:
-            with wave.open(wav_path, 'wb') as wf:
-                wf.setnchannels(self.CHANNELS)
-                wf.setsampwidth(2)
-                wf.setframerate(self.RATE)
-                wf.writeframes(b''.join(frames))
-
-            result = self.whisper_model.transcribe(
-                wav_path,
-                language=self.WHISPER_LANGUAGE,
-                verbose=False,
-                fp16=False,
-                temperature=self.WHISPER_TEMPERATURE,
-                condition_on_previous_text=False,
-                no_speech_threshold=self.WHISPER_NO_SPEECH_THRESHOLD,
-                logprob_threshold=self.WHISPER_LOGPROB_THRESHOLD,
-                compression_ratio_threshold=self.WHISPER_COMPRESSION_RATIO_THRESHOLD,
-            )
-            text = result.get('text', '').strip().strip('.')
-            if not text:
-                return None
-
-            text = self.t2s.convert(text)
-            if self._looks_like_whisper_hallucination(text):
-                print(f"⚠️ 检测到疑似 Whisper 幻觉输出，已忽略: {text}")
-                return None
-
-            return text
-        except Exception as e:
-            print(f"❌ 识别失败: {e}")
-            return None
-        finally:
-            if os.path.exists(wav_path):
-                os.unlink(wav_path)
-
-    def _looks_like_whisper_hallucination(self, text: str) -> bool:
-        normalized = re.sub(r"\s+", "", text)
-        if not normalized:
-            return False
-
-        hits = sum(1 for pattern in self.WHISPER_HALLUCINATION_PATTERNS if pattern in normalized)
-        if hits >= 2:
-            return True
-
-        if len(normalized) >= 12 and any(pattern in normalized for pattern in self.WHISPER_HALLUCINATION_PATTERNS):
-            return True
-
-        return False
-
-    # ─── TTS ───
-
     def _speak(self, text: str):
-        """TTS 播报 — 确保每次朗读完整结束后再返回
-
-        macOS 上使用原生 `say` 命令（完全阻塞），跨平台 fallback 到 pyttsx3。
-        """
         print(f"🔊 {text}")
-        if self.no_feedback:
-            return
-        try:
-            if platform.system() == "Darwin":
-                say_cmd = ["say"]
-                if self.macos_tts_voice:
-                    say_cmd.extend(["-v", self.macos_tts_voice])
-                say_cmd.append(text)
-                subprocess.run(say_cmd, check=True, timeout=30)
-            else:
-                if self.tts is None:
-                    return
-                self.tts.say(text)
-                self.tts.runAndWait()
-                time.sleep(0.3)
-        except Exception as e:
-            print(f"⚠️ TTS 失败: {e}")
 
-    # ─── 串口通信 ───
+    def _speak_and_log(self, entry: dict, text: str):
+        entry["tts_messages"].append(text)
+        if not self.no_feedback:
+            self._speak(text)
 
-    def _find_arduino_port(self) -> Optional[str]:
-        ports = self._find_arduino_ports()
-        return ports[0] if ports else None
+    # ---- serial ----
 
     def _port_metadata(self, port) -> str:
         parts = [
-            getattr(port, 'device', ''),
-            getattr(port, 'description', ''),
-            getattr(port, 'manufacturer', ''),
-            getattr(port, 'product', ''),
-            getattr(port, 'interface', ''),
-            getattr(port, 'hwid', ''),
+            getattr(port, "device", ""),
+            getattr(port, "description", ""),
+            getattr(port, "manufacturer", ""),
+            getattr(port, "product", ""),
+            getattr(port, "interface", ""),
+            getattr(port, "hwid", ""),
         ]
-        return ' '.join(str(part).lower() for part in parts if part)
+        return " ".join(str(x).lower() for x in parts if x)
 
     def _score_arduino_port(self, port) -> int:
         text = self._port_metadata(port)
-        if any(keyword in text for keyword in self.PORT_EXCLUDE_KEYWORDS):
+        if any(k in text for k in self.PORT_EXCLUDE_KEYWORDS):
             return -1
-
         score = 0
-        if 'arduino' in text:
+        if "arduino" in text:
             score += 5
-        if any(keyword in text for keyword in ('usbmodem', 'usbserial', 'wchusbserial', 'acm')):
+        if any(k in text for k in ("usbmodem", "usbserial", "wchusbserial", "acm")):
             score += 4
-        if any(keyword in text for keyword in ('ch340', 'wch', 'cp210', 'ftdi', 'usb serial', 'usb-serial', 'slab_usbtouart')):
+        if any(k in text for k in ("ch340", "wch", "cp210", "ftdi", "usb serial", "usb-serial", "slab_usbtouart")):
             score += 3
-        if getattr(port, 'vid', None) is not None or getattr(port, 'pid', None) is not None:
+        if getattr(port, "vid", None) is not None or getattr(port, "pid", None) is not None:
             score += 1
-
         return score if score > 0 else -1
 
-    def _raw_usb_device_nodes(self) -> list[str]:
-        nodes = []
-        for pattern in ('/dev/cu.*', '/dev/tty.*'):
-            for path in Path('/').glob(pattern.lstrip('/')):
-                node = str(path)
-                lower = node.lower()
-                if any(keyword in lower for keyword in self.PORT_EXCLUDE_KEYWORDS):
-                    continue
-                if any(keyword in lower for keyword in self.PORT_INCLUDE_KEYWORDS):
-                    nodes.append(node)
-        return sorted(dict.fromkeys(nodes))
-
-    def _visible_serial_ports(self) -> list[str]:
-        visible = []
-        for port in serial.tools.list_ports.comports():
-            text = self._port_metadata(port)
-            if any(keyword in text for keyword in self.PORT_EXCLUDE_KEYWORDS):
-                continue
-            visible.append(f"{port.device} ({port.description})")
-        return visible
-
-    def _find_arduino_ports(self) -> list[str]:
+    def _find_candidate_ports(self) -> list:
         env_ports = os.getenv("ARDUINO_PORTS")
         if env_ports:
-            ports = [p.strip() for p in env_ports.split(",") if p.strip()]
-            return ports
+            device_set = {x.strip() for x in env_ports.split(",") if x.strip()}
+            out = []
+            for p in serial.tools.list_ports.comports():
+                if p.device in device_set:
+                    out.append(p)
+            return out
 
-        ranked_ports: list[tuple[int, str]] = []
+        ranked = []
         for port in serial.tools.list_ports.comports():
             score = self._score_arduino_port(port)
             if score >= 0:
-                ranked_ports.append((score, port.device))
+                ranked.append((score, port))
+        ranked.sort(key=lambda x: (-x[0], x[1].device))
+        return [x[1] for x in ranked]
 
-        ranked_ports.sort(key=lambda item: (-item[0], item[1]))
-        ports = [device for _, device in ranked_ports]
-
-        for node in self._raw_usb_device_nodes():
-            if node not in ports:
-                ports.append(node)
-
-        return ports
-
-    def _probe_serial_connection(self, port: str) -> tuple[Optional[serial.Serial], Optional[str]]:
-        """打开串口并用 READY 或只读状态查询确认面板可用。"""
+    def _probe_serial_connection(self, port_device: str) -> tuple[Optional[serial.Serial], Optional[str]]:
         try:
-            conn = serial.Serial(port=port, baudrate=self.BAUDRATE, timeout=2, write_timeout=2)
+            conn = serial.Serial(port=port_device, baudrate=self.BAUDRATE, timeout=2, write_timeout=2)
         except Exception as exc:
-            return None, f"{port}: {exc}"
+            return None, f"{port_device}: {exc}"
 
         try:
             time.sleep(2.5)
-            startup = conn.readline().decode(errors='ignore').strip()
+            startup = conn.readline().decode(errors="ignore").strip()
             if startup == "READY":
                 return conn, None
-
-            if startup:
-                print(f"⚠️ {port} 启动响应非 READY: '{startup}'")
-
-            conn.write(b'E\n')
-            status = self._read_command_response(conn, -1, self.SERIAL_RESPONSE_MIN_TIMEOUT + 1.0)
-            if status.startswith("ALL,"):
-                print(f"ℹ️ {port} 未返回 READY，但状态查询可用")
+            conn.write(b"E\n")
+            resp = self._read_command_response(conn, -1, self.SERIAL_RESPONSE_MIN_TIMEOUT + 1.0)
+            if resp.startswith("ALL,"):
                 return conn, None
-
             conn.close()
-            detail = startup or status or "无响应"
-            return None, f"{port}: 握手失败 ({detail})"
+            return None, f"{port_device}: 握手失败 ({startup or resp or '无响应'})"
         except Exception as exc:
             try:
                 conn.close()
             except Exception:
                 pass
-            return None, f"{port}: {exc}"
+            return None, f"{port_device}: {exc}"
+
+    def _read_command_response(self, conn: serial.Serial, board_slot: int, timeout_seconds: float) -> str:
+        deadline = time.time() + timeout_seconds
+        old_timeout = conn.timeout
+        conn.timeout = min(self.SERIAL_READ_SLICE, timeout_seconds)
+        try:
+            while time.time() < deadline:
+                resp = conn.readline().decode(errors="ignore").strip()
+                if not resp:
+                    continue
+                if resp.startswith(("OKS,", "OK,", "ERR,", "ALL,")):
+                    return resp
+                print(f"   [Arduino slot {board_slot}] {resp}")
+        finally:
+            conn.timeout = old_timeout
+        return ""
 
     def _connect_serial(self) -> bool:
         if self.test_mode:
             print("🧪 测试模式")
             return True
-        ports = self._find_arduino_ports()
+
+        ports = self._find_candidate_ports()
         if not ports:
-            print("❌ 未检测到 Arduino 面板")
-            visible = self._visible_serial_ports()
-            if visible:
-                print("   当前可见串口:")
-                for port in visible:
-                    print(f"   - {port}")
-            print("   如面板已上电但仍不可见，优先检查数据线是否支持数据传输，以及 CH340/CP210 驱动是否已安装")
+            print("❌ 未检测到 Arduino")
             return False
 
-        requested_boards = self.board_count
-        errors: list[str] = []
-        try:
-            self.serial_conns = {}
-            print(f"🔎 候选串口: {', '.join(ports)}")
-            board_id = 0
-            for port in ports:
-                if board_id >= requested_boards:
-                    break
-                print(f"⏳ 等待 Arduino 面板 {board_id} 初始化...")
-                conn, error = self._probe_serial_connection(port)
-                if conn is None:
-                    errors.append(error or f"{port}: 未知错误")
-                    continue
-                print(f"✅ 面板 {board_id} 已连接 ({port})")
-                self.serial_conns[board_id] = conn
-                board_id += 1
+        errors = []
+        self.serial_conns = {}
+        self.port_to_slot = {}
 
-            if not self.serial_conns:
-                for err in errors:
-                    print(f"❌ 串口连接失败: {err}")
-                return False
+        for port in ports:
+            fp = self._make_port_fingerprint(port)
+            slot = self._assign_slot_for_port(port.device, fp)
+            if slot >= self.requested_board_count:
+                continue
+            if slot in self.serial_conns:
+                continue
 
-            for err in errors:
-                print(f"⚠️ 已跳过串口: {err}")
+            conn, err = self._probe_serial_connection(port.device)
+            if conn is None:
+                errors.append(err or f"{port.device}: unknown")
+                continue
 
-            self.board_count = len(self.serial_conns)
-            self.stepper_count = self.board_count * self.BOARD_STEPPER_COUNT
-            if self.board_count < requested_boards:
-                print(f"⚠️ 仅连接到 {self.board_count} 块面板，进入部分面板模式")
+            self.serial_conns[slot] = conn
+            self.port_to_slot[port.device] = slot
+            print(f"✅ 已连接: {port.device} -> slot {slot} (Step {slot * 2 + 1}/Step {slot * 2 + 2})")
 
-            self.serial_conn = self.serial_conns.get(0)
-            self._speak("系统启动完成")
-            self._sync_arduino_state()
-            return True
-        except Exception as e:
-            print(f"❌ 串口连接失败: {e}")
-            self._speak("连接失败，请重新检查")
+        self._save_mapping_file(self.mapping_data)
+
+        if not self.serial_conns:
+            for e in errors:
+                print(f"❌ {e}")
             return False
+
+        for e in errors:
+            print(f"⚠️ 已跳过串口: {e}")
+
+        self.stepper_count = len(self.serial_conns) * self.BOARD_STEPPER_COUNT
+        self._sync_arduino_state()
+        return True
 
     def _sync_arduino_state(self):
-        """查询 Arduino 当前状态并同步到本地"""
-        if not self.serial_conns:
+        if self.test_mode:
             return
-        try:
-            for board_id, conn in self.serial_conns.items():
-                if not conn.is_open:
-                    continue
-                conn.write(b'E\n')
-                resp = conn.readline().decode().strip()
+        for slot, conn in self.serial_conns.items():
+            try:
+                conn.write(b"E\n")
+                resp = self._read_command_response(conn, slot, self.SERIAL_RESPONSE_MIN_TIMEOUT + 1.0)
                 if resp.startswith("ALL,"):
-                    self._parse_all_response(resp, board_id)
-            print(f"🔄 状态同步: stepper={dict(self.stepper_angles)}")
-        except Exception as e:
-            print(f"⚠️ 状态同步失败: {e}")
+                    self._parse_all_response(resp, slot)
+            except Exception as e:
+                print(f"⚠️ 状态同步失败 slot {slot}: {e}")
 
     def _board_index_for_device(self, device_id: int) -> int:
         return device_id // self.BOARD_STEPPER_COUNT
@@ -620,21 +400,32 @@ class StepperVoiceController:
     def _local_device_id(self, device_id: int) -> int:
         return device_id % self.BOARD_STEPPER_COUNT
 
-    def _global_device_id(self, board_id: int, local_device_id: int) -> int:
-        return board_id * self.BOARD_STEPPER_COUNT + local_device_id
+    def _global_device_id(self, board_slot: int, local_device_id: int) -> int:
+        return board_slot * self.BOARD_STEPPER_COUNT + local_device_id
+
+    def _rewrite_command_for_board(self, cmd: str, device_id: int) -> str:
+        parts = cmd.split(",")
+        if len(parts) >= 2:
+            parts[1] = str(self._local_device_id(device_id))
+        return ",".join(parts)
 
     def _estimate_serial_timeout(self, cmd: str, device_id: int) -> float:
-        parts = cmd.split(',')
-        action = parts[0] if parts else ''
-        speed = int(parts[3]) if len(parts) >= 4 else 5
+        parts = cmd.split(",")
+        action = parts[0] if parts else ""
+        speed = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 5
         speed = max(1, min(10, speed))
 
-        if action not in {'T', 'U', 'V', 'W'}:
+        if action not in {"T", "U", "V", "W", "Y"}:
             return self.SERIAL_RESPONSE_MIN_TIMEOUT
 
         delay_ms = 20 + (speed - 1) * (2 - 20) / 9
+        if action == "Y" and len(parts) >= 3 and parts[2].isdigit():
+            steps = abs(int(parts[2]))
+            move_seconds = steps * delay_ms / 1000.0
+            return max(self.SERIAL_RESPONSE_MIN_TIMEOUT, move_seconds + self.SERIAL_RESPONSE_MARGIN)
+
         current_angle = self.stepper_angles.get(device_id, 0)
-        if action == 'T' and len(parts) >= 3:
+        if action == "T" and len(parts) >= 3 and parts[2].lstrip("-").isdigit():
             target_angle = int(parts[2]) % 360
             diff = target_angle - current_angle
             if diff > 180:
@@ -642,230 +433,276 @@ class StepperVoiceController:
             if diff < -180:
                 diff += 360
             angle_delta = abs(diff)
-        elif action == 'W':
+        elif action == "W":
             angle_delta = min(abs(current_angle), abs(360 - current_angle))
         else:
-            angle_delta = abs(int(parts[2])) if len(parts) >= 3 else 0
+            angle_delta = abs(int(parts[2])) if len(parts) >= 3 and parts[2].lstrip("-").isdigit() else 0
 
         steps = angle_delta * self.STEPS_PER_REV / 360.0
         move_seconds = steps * delay_ms / 1000.0
         return max(self.SERIAL_RESPONSE_MIN_TIMEOUT, move_seconds + self.SERIAL_RESPONSE_MARGIN)
 
-    def _read_command_response(self, conn: serial.Serial, board_id: int, timeout_seconds: float) -> str:
-        deadline = time.time() + timeout_seconds
-        previous_timeout = conn.timeout
-        conn.timeout = min(self.SERIAL_READ_SLICE, timeout_seconds)
-        try:
-            while time.time() < deadline:
-                resp = conn.readline().decode(errors='ignore').strip()
-                if not resp:
-                    continue
-                if resp == "BTN_PRESSED":
-                    continue
-                if resp.startswith(("OKS,", "OK,", "ERR,", "ALL,")):
-                    return resp
-                print(f"   [Arduino {board_id}] {resp}")
-        finally:
-            conn.timeout = previous_timeout
+    def _parse_all_response(self, resp: str, board_slot: int):
+        data = resp[4:]
+        for pair in data.split(","):
+            if ":" not in pair:
+                continue
+            key, angle = pair.split(":", 1)
+            idx_text = key[1:] if key.startswith("S") else key
+            if idx_text.isdigit() and angle.lstrip("-").isdigit():
+                local_id = int(idx_text)
+                global_id = self._global_device_id(board_slot, local_id)
+                if 0 <= global_id < self.MAX_STEPPERS:
+                    self.stepper_angles[global_id] = int(angle)
 
-        return ""
-
-    def _rewrite_command_for_board(self, cmd: str, device_id: int) -> str:
-        parts = cmd.split(',')
-        if len(parts) >= 2:
-            parts[1] = str(self._local_device_id(device_id))
-        return ','.join(parts)
-
-    def _get_board_conn(self, board_id: int) -> Optional[serial.Serial]:
-        if self.test_mode:
-            return None
-        return self.serial_conns.get(board_id)
-
-    def _send_command(self, cmd: str, device_id: int = 0) -> Optional[int]:
-        """发送串口命令，返回新角度或 None"""
-        if device_id >= self.stepper_count:
-            print(f"⚠️ 设备 {device_id} 超出当前已连接步进数 {self.stepper_count}")
-            return None
-        if self.test_mode:
-            parts = cmd.split(',')
-            action = parts[0]
-            actual_id = int(parts[1]) if len(parts) >= 2 else device_id
-            value = int(parts[2]) if len(parts) >= 3 else 0
-            speed = int(parts[3]) if len(parts) >= 4 else 5
-
-            if action == 'T':
-                self.stepper_angles[actual_id] = value % 360
-            elif action == 'U':
-                self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] + value) % 360
-            elif action == 'V':
-                self.stepper_angles[actual_id] = (self.stepper_angles[actual_id] - value) % 360
-            elif action == 'W':
-                self.stepper_angles[actual_id] = 0
-            elif action == 'X':
-                speed = max(1, min(10, speed))
-                if value in (1, 2):
-                    self.stepper_running[actual_id] = True
-                elif value == 0:
-                    self.stepper_running[actual_id] = False
-                self.stepper_speeds[actual_id] = speed
-            elif action == 'C':
-                self.stepper_speeds[actual_id] = value
-            elif action == 'Z':
-                self.stepper_running[actual_id] = False
-            return self.stepper_angles[actual_id]
-
-        board_id = self._board_index_for_device(device_id)
-        conn = self._get_board_conn(board_id)
-        if not conn or not conn.is_open:
-            if not self._connect_serial():
-                return None
-        conn = self._get_board_conn(board_id)
-        if not conn or not conn.is_open:
-            return None
-        try:
-            board_cmd = self._rewrite_command_for_board(cmd, device_id)
-            conn.write((board_cmd + '\n').encode())
-            resp = self._read_command_response(
-                conn,
-                board_id,
-                self._estimate_serial_timeout(cmd, device_id),
-            )
-            return self._parse_response(resp, device_id, board_id)
-        except Exception as e:
-            print(f"❌ 通信失败: {e}")
-            self.serial_conns.pop(board_id, None)
-            if board_id == 0:
-                self.serial_conn = None
-            return None
-
-    def _parse_response(self, resp: str, device_id: int = 0, board_id: Optional[int] = None) -> Optional[int]:
-        """解析 Arduino 响应"""
+    def _parse_response(self, resp: str, device_id: int = 0, board_slot: Optional[int] = None) -> Optional[int]:
         if resp.startswith("ALL,"):
-            self._parse_all_response(resp, board_id or self._board_index_for_device(device_id))
-            return None
+            self._parse_all_response(resp, board_slot if board_slot is not None else self._board_index_for_device(device_id))
+            return self.stepper_angles.get(device_id, 0)
+
         if resp.startswith("OKS,"):
             parts = resp.split(",")
-            if len(parts) == 3:
+            if len(parts) >= 3 and parts[2].lstrip("-").isdigit():
                 return int(parts[2])
-            print(f"⚠️ 非预期步进响应: '{resp}'")
-            return None
+            return self.stepper_angles.get(device_id, 0)
+
         if resp.startswith("OK,"):
             parts = resp.split(",")
-            if len(parts) == 3:
+            if len(parts) >= 3 and parts[2].lstrip("-").isdigit():
                 return int(parts[2])
-            print(f"⚠️ 非预期响应: '{resp}'")
-            return self.stepper_angles.get(device_id, 0)
-        if resp == "":
-            print("⚠️ Arduino 响应超时")
-            return self.stepper_angles.get(device_id, 0)
-        elif resp.startswith("ERR,"):
-            print(f"❌ 错误码: {resp}")
-            return self.stepper_angles.get(device_id, 0)
-        else:
-            print(f"⚠️ 非预期响应: '{resp}'")
             return self.stepper_angles.get(device_id, 0)
 
-    def _parse_all_response(self, resp: str, board_id: int = 0):
-        """解析 ALL,S0:a,S1:b 批量状态"""
-        data = resp[4:]  # 去掉 'ALL,'
-        for pair in data.split(","):
-            if ':' not in pair:
-                continue
-            key, angle = pair.split(":")
-            idx_text = key[1:] if key.startswith('S') else key
-            if idx_text.isdigit():
-                local_id = int(idx_text)
-                idx = self._global_device_id(board_id, local_id)
-                if idx in self.stepper_angles:
-                    self.stepper_angles[idx] = int(angle)
+        if resp.startswith("ERR,") or resp == "":
+            return self.stepper_angles.get(device_id, 0)
 
-    def _send_batch_command(self, cmd: str) -> Optional[dict]:
-        """发送批量命令 (D/E/F)"""
-        if self.test_mode:
-            action = cmd.split(',')[0]
-            if action == 'D':
-                value = int(cmd.split(',')[1]) if ',' in cmd else 0
-                for i in range(self.stepper_count):
-                    self.stepper_angles[i] = value
-                    self.stepper_running[i] = False
-                return dict(self.stepper_angles)
-            elif action == 'E':
-                return dict(self.stepper_angles)
-            elif action == 'F':
-                for i in range(self.stepper_count):
-                    self.stepper_running[i] = False
-                return dict(self.stepper_angles)
+        return self.stepper_angles.get(device_id, 0)
+
+    def _send_command(self, cmd: str, device_id: int = 0) -> Optional[int]:
+        if device_id >= self.stepper_count:
+            print(f"⚠️ 设备 {device_id} 超出当前步进数 {self.stepper_count}")
             return None
 
-        if not self.serial_conns:
+        parts = cmd.split(",")
+        action = parts[0]
+
+        if self.test_mode:
+            value = int(parts[2]) if len(parts) >= 3 and parts[2].lstrip("-").isdigit() else 0
+            speed = int(parts[3]) if len(parts) >= 4 and parts[3].lstrip("-").isdigit() else 5
+            speed = max(1, min(10, speed))
+
+            if action == "T":
+                self.stepper_angles[device_id] = value % 360
+            elif action == "U":
+                self.stepper_angles[device_id] = (self.stepper_angles[device_id] + value) % 360
+            elif action == "V":
+                self.stepper_angles[device_id] = (self.stepper_angles[device_id] - value) % 360
+            elif action == "W":
+                self.stepper_angles[device_id] = 0
+            elif action == "X":
+                if value in (1, 2):
+                    self.stepper_running[device_id] = True
+                elif value == 0:
+                    self.stepper_running[device_id] = False
+                self.stepper_speeds[device_id] = speed
+            elif action == "Y":
+                self.stepper_angles[device_id] = (self.stepper_angles[device_id] + value * 360 // self.STEPS_PER_REV) % 360
+                self.stepper_speeds[device_id] = speed
+            elif action == "C":
+                self.stepper_speeds[device_id] = value
+            elif action == "Z":
+                self.stepper_running[device_id] = False
+
+            return self.stepper_angles[device_id]
+
+        board_slot = self._board_index_for_device(device_id)
+        conn = self.serial_conns.get(board_slot)
+        if not conn or not conn.is_open:
             if not self._connect_serial():
                 return None
+            conn = self.serial_conns.get(board_slot)
+            if not conn or not conn.is_open:
+                return None
+
         try:
-            action = cmd.split(',')[0]
-            if action == 'F':
-                for board_id, conn in self.serial_conns.items():
-                    if conn.is_open:
-                        conn.write((cmd + '\n').encode())
-                        self._read_command_response(conn, board_id, self.SERIAL_RESPONSE_MIN_TIMEOUT)
-                    for local_id in range(self.BOARD_STEPPER_COUNT):
-                        self.stepper_running[self._global_device_id(board_id, local_id)] = False
-                return dict(self.stepper_angles)
+            board_cmd = self._rewrite_command_for_board(cmd, device_id)
+            conn.write((board_cmd + "\n").encode())
+            resp = self._read_command_response(conn, board_slot, self._estimate_serial_timeout(cmd, device_id))
+            return self._parse_response(resp, device_id, board_slot)
+        except Exception as e:
+            print(f"❌ 通信失败: {e}")
+            self.serial_conns.pop(board_slot, None)
+            return None
 
-            for board_id, conn in self.serial_conns.items():
-                if not conn.is_open:
-                    continue
-                conn.write((cmd + '\n').encode())
-                resp = self._read_command_response(conn, board_id, self.SERIAL_RESPONSE_MIN_TIMEOUT + 6.0)
-                if resp.startswith('ALL,'):
-                    self._parse_all_response(resp, board_id)
+    def _send_batch_command(self, cmd: str) -> Optional[dict]:
+        action = cmd.split(",")[0]
 
-            if action == 'D':
+        if self.test_mode:
+            if action == "D":
+                value = int(cmd.split(",")[1]) if "," in cmd else 0
+                for i in range(self.stepper_count):
+                    self.stepper_angles[i] = value % 360
+                    self.stepper_running[i] = False
+            elif action == "E":
+                pass
+            elif action == "F":
                 for i in range(self.stepper_count):
                     self.stepper_running[i] = False
-            return dict(self.stepper_angles)
+            return {str(i): self.stepper_angles[i] for i in range(self.stepper_count)}
+
+        if not self.serial_conns and not self._connect_serial():
+            return None
+
+        try:
+            for slot, conn in self.serial_conns.items():
+                if not conn.is_open:
+                    continue
+                conn.write((cmd + "\n").encode())
+                timeout = self.SERIAL_RESPONSE_MIN_TIMEOUT + (6.0 if action == "D" else 1.0)
+                resp = self._read_command_response(conn, slot, timeout)
+                if resp.startswith("ALL,"):
+                    self._parse_all_response(resp, slot)
+                if action == "F":
+                    for local_id in range(self.BOARD_STEPPER_COUNT):
+                        self.stepper_running[self._global_device_id(slot, local_id)] = False
+            if action == "D":
+                for i in range(self.stepper_count):
+                    self.stepper_running[i] = False
+            return {str(i): self.stepper_angles[i] for i in range(self.stepper_count)}
         except Exception as e:
             print(f"❌ 批量命令失败: {e}")
-            self.serial_conns = {}
-            self.serial_conn = None
             return None
 
-    # ─── 指令解析 ───
+    # ---- command parser ----
+
+    def _normalize_text(self, text: str) -> str:
+        t = text.strip().lower()
+        t = t.replace(",", "")
+        t = re.sub(r"\s+", " ", t)
+        return t
+
+    def _parse_step_id(self, text: str) -> Optional[int]:
+        m = re.search(r"\bstep\s*([0-9]+|one|two|three|four|five|six)\b", text, flags=re.IGNORECASE)
+        if not m:
+            return None
+        token = m.group(1).lower()
+        if token.isdigit():
+            num = int(token)
+        else:
+            num = self.NUMBER_WORDS.get(token)
+        if not num or num < 1 or num > self.MAX_STEPPERS:
+            return None
+        return num - 1
+
+    def _strip_step_prefix(self, text: str) -> str:
+        return re.sub(
+            r"^\s*step\s*(?:[0-9]+|one|two|three|four|five|six)\s*:?\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+
+    def _parse_speed(self, text: str) -> int:
+        for word, speed in self.SPEED_WORDS.items():
+            if re.search(rf"\b{word}\b", text):
+                return speed
+        return 5
+
+    def _extract_int(self, text: str) -> Optional[int]:
+        m = re.search(r"\b([0-9]+)\b", text)
+        if not m:
+            return None
+        return int(m.group(1))
 
     def _parse_command(self, text: str) -> Optional[tuple]:
-        """解析语音/文本指令，返回 (cmd, desc, device_id, device_type, speed)
+        """Return (cmd, desc, device_id, device_type, speed)."""
+        raw = text.strip()
+        normalized = self._normalize_text(raw)
 
-        使用拼音归一化 + 模糊匹配，支持同音字容错。
-        """
-        print(f"   [解析] '{text}'")
-        return self.matcher.match(text)
-
-    def _attempt_parse(self, entry: dict, parser_type: str, text: str, parser):
-        """执行一次解析尝试，并统一记录耗时、结果和错误。"""
-        parser_labels = {
-            "regex": "RegEx",
-            "llm": "LLM",
-        }
-        parser_label = parser_labels.get(parser_type, parser_type.upper())
-        entry["parse_start_time"] = time.time()
-        try:
-            result = parser(text)
-        except Exception as e:
-            entry["parse_end_time"] = time.time()
-            entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
-            entry["parser_type"] = parser_type
-            entry["parse_success"] = False
-            entry["parse_error"] = f"{parser_label} 异常: {e}"
+        if not normalized:
             return None
 
-        entry["parse_end_time"] = time.time()
-        entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
-        entry["parser_type"] = parser_type
-        entry["parse_success"] = bool(result)
-        entry["parse_error"] = None if result else f"{parser_label} 无法解析"
-        return result
+        # Batch commands (keep compatibility)
+        if normalized in {"all home", "home all", "all reset", "reset all"}:
+            return ("D,0", "all steps homed", -1, "batch", None)
+        if normalized in {"all center", "all to 90"}:
+            return ("D,90", "all steps set to 90 degrees", -1, "batch", None)
+        if normalized in {"status", "report status", "all status"}:
+            return ("E", "query all status", -1, "batch", None)
+        if normalized in {"stop all", "all stop"}:
+            return ("F", "stop all steppers", -1, "batch", None)
 
-    def _record_parsed_command(self, entry: dict, cmd):
-        """将已解析命令的核心信息写入日志上下文。"""
+        device_id = self._parse_step_id(normalized)
+        if device_id is None:
+            return None
+
+        body = self._strip_step_prefix(normalized)
+        speed = self._parse_speed(body)
+
+        # stop
+        if re.search(r"\bstop\b", body):
+            return (f"Z,{device_id},0", f"Step {device_id + 1} stopped", device_id, "stepper", None)
+
+        # rotate [clockwise|counterclockwise] [N] degrees
+        if re.search(r"\brotate\b", body):
+            direction = "clockwise"
+            if re.search(r"\bcounter\s*clockwise\b|\bcounterclockwise\b", body):
+                direction = "counterclockwise"
+
+            m_deg = re.search(r"\b([0-9]+)\s+degrees?\b", body)
+            degrees = int(m_deg.group(1)) if m_deg else None
+            if degrees is None:
+                return None
+
+            if direction == "clockwise":
+                return (
+                    f"U,{device_id},{degrees},{speed}",
+                    f"Step {device_id + 1} rotate clockwise {degrees} degrees",
+                    device_id,
+                    "stepper",
+                    speed,
+                )
+            return (
+                f"V,{device_id},{degrees},{speed}",
+                f"Step {device_id + 1} rotate counterclockwise {degrees} degrees",
+                device_id,
+                "stepper",
+                speed,
+            )
+
+        # move [forward|backward] [N steps]
+        if re.search(r"\bmove\b", body):
+            direction = "forward"
+            if re.search(r"\bbackward\b", body):
+                direction = "backward"
+
+            m_steps = re.search(r"\b([0-9]+)\s+steps?\b", body)
+            num = int(m_steps.group(1)) if m_steps else None
+
+            if num is not None:
+                signed_steps = num if direction == "forward" else -num
+                return (
+                    f"Y,{device_id},{signed_steps},{speed}",
+                    f"Step {device_id + 1} move {direction} {num} steps",
+                    device_id,
+                    "stepper",
+                    speed,
+                )
+
+            # no numeric steps => continuous move
+            direction_code = 1 if direction == "forward" else 2
+            return (
+                f"X,{device_id},{direction_code},{speed}",
+                f"Step {device_id + 1} move {direction} continuously",
+                device_id,
+                "stepper",
+                speed,
+            )
+
+        return None
+
+    # ---- execution ----
+
+    def _record_parsed_command(self, entry: dict, cmd: tuple):
         entry["parsed_command"] = cmd[0]
         entry["parsed_desc"] = cmd[1]
         entry["device_id"] = cmd[2]
@@ -874,260 +711,146 @@ class StepperVoiceController:
     def _mark_arduino_failure(self, entry: dict, error: str):
         entry["arduino_success"] = False
         entry["arduino_error"] = error
-        self._speak_and_log(entry, "执行失败")
+        self._speak_and_log(entry, "execution failed")
 
-    def _update_stepper_running_state(self, device_id: int, cmd_str: str):
-        action = cmd_str.split(',')[0]
-        if action == 'X':
-            direction = int(cmd_str.split(',')[2])
-            if direction in (1, 2):
-                self.stepper_running[device_id] = True
-            elif direction == 0:
-                self.stepper_running[device_id] = False
-        elif action == 'Z':
+    def _update_running_state(self, device_id: int, cmd_str: str):
+        action = cmd_str.split(",")[0]
+        if action == "X":
+            value = int(cmd_str.split(",")[2])
+            self.stepper_running[device_id] = value in (1, 2)
+        elif action == "Z":
+            self.stepper_running[device_id] = False
+        elif action == "Y":
             self.stepper_running[device_id] = False
 
     def _execute_batch_command(self, cmd_str: str, msg: str, entry: dict):
         entry["arduino_sent"] = cmd_str
-
-        if cmd_str == 'F':
-            self._send_batch_command('F')
-            for i in range(self.stepper_count):
-                self.stepper_running[i] = False
-            entry["arduino_success"] = True
-            self._speak_and_log(entry, msg)
-            return
-
-        angles = self._send_batch_command(cmd_str)
-        if angles is None:
-            error = "查询失败" if cmd_str == 'E' else "批量归零失败" if cmd_str.startswith('D') else "批量命令失败"
-            self._mark_arduino_failure(entry, error)
-            return
-
-        if cmd_str.startswith('D'):
-            for i in range(self.stepper_count):
-                self.stepper_running[i] = False
-            entry["arduino_success"] = True
-            self._speak_and_log(entry, msg)
-            return
-
-        if cmd_str == 'E':
-            parts = [f'{self.STEPPER_NAMES[i]}:{self.stepper_angles[i]}度' for i in range(self.stepper_count)]
-            entry["arduino_success"] = True
-            self._speak_and_log(entry, f"{msg}：{', '.join(parts)}")
+        result = self._send_batch_command(cmd_str)
+        if result is None:
+            self._mark_arduino_failure(entry, "batch command failed")
             return
 
         entry["arduino_success"] = True
+        entry["arduino_response"] = json.dumps(result, ensure_ascii=False)
         self._speak_and_log(entry, msg)
 
     def _execute_stepper_command(self, cmd_str: str, msg: str, device_id: int, entry: dict):
         entry["arduino_sent"] = cmd_str
         new_angle = self._send_command(cmd_str, device_id)
         if new_angle is None:
-            self._mark_arduino_failure(entry, "步进命令执行失败")
+            self._mark_arduino_failure(entry, "stepper command failed")
             return
 
         self.stepper_angles[device_id] = new_angle
-        self._update_stepper_running_state(device_id, cmd_str)
+        self._update_running_state(device_id, cmd_str)
         entry["arduino_success"] = True
         entry["arduino_response"] = f"OKS,{device_id},{new_angle}"
         self._speak_and_log(entry, msg)
 
-    # ─── 指令处理 ───
-
-    def _process_input(self, text: str):
-        """统一的指令处理入口（语音和文本共用）—— 先 Regex，失败再 LLM"""
-        entry = self._new_log_entry(text)
-        self._speak_and_log(entry, f"收到指令: {text}")
-
-        # --- Phase 1: 拼音模糊匹配 ---
-        cmd = self._attempt_parse(entry, "regex", text, self._parse_command)
-        if cmd:
-            self._record_parsed_command(entry, cmd)
-            self._execute_parsed_command(cmd, entry)
-            self._write_log(entry)
-            return
-        if entry["parse_error"] and "异常" in entry["parse_error"]:
-            print(f"⚠️ RegEx 解析异常: {entry['parse_error'].split(': ', 1)[1]}, 尝试 LLM...", flush=True)
-        else:
-            print("🤖 RegEx 无法解析，尝试 LLM...", flush=True)
-
-        # --- Phase 2: Regex 失败后尝试 LLM ---
-        if not self.no_llm and self.llm_parser and self.llm_parser.available:
-            llm_results = self._attempt_parse(entry, "llm", text, self.llm_parser.parse)
-            if llm_results:
-                print(f"🤖 LLM 解析成功，共 {len(llm_results)} 条命令", flush=True)
-                for cmd in llm_results:
-                    self._execute_parsed_command(cmd, entry)
-                self._write_log(entry)
-                return
-
-        self._speak_and_log(entry, f"无法理解命令: {text}")
-        self._write_log(entry)
-
-    def _execute_parsed_command(self, cmd, entry: dict):
-        """执行已解析的命令元组 (cmd_str, msg, device_id, device_type, speed)"""
-        cmd_str, msg, device_id, device_type, speed = cmd
-        print(f"🔧 执行: {cmd_str} (设备={device_id}, 类型={device_type})")
-
+    def _execute_parsed_command(self, cmd: tuple, entry: dict):
+        cmd_str, msg, device_id, device_type, _speed = cmd
         self._record_parsed_command(entry, cmd)
 
-        if device_type == 'batch':
+        if device_type == "batch":
             self._execute_batch_command(cmd_str, msg, entry)
-
-        elif device_type == 'stepper':
+        elif device_type == "stepper":
             self._execute_stepper_command(cmd_str, msg, device_id, entry)
 
         if self.status_json:
             self._print_status_json()
 
+    def _process_input(self, text: str):
+        entry = self._new_log_entry(text)
+        self._speak_and_log(entry, f"received command: {text}")
+
+        entry["parse_start_time"] = time.time()
+        cmd = self._parse_command(text)
+        entry["parse_end_time"] = time.time()
+        entry["parse_duration_ms"] = round((entry["parse_end_time"] - entry["parse_start_time"]) * 1000, 2)
+
+        if not cmd:
+            entry["parse_success"] = False
+            entry["parse_error"] = "unable to parse command"
+            self._speak_and_log(entry, f"unable to understand: {text}")
+            self._write_log(entry)
+            return
+
+        entry["parse_success"] = True
+        self._execute_parsed_command(cmd, entry)
         self._write_log(entry)
 
     def _print_status_json(self):
-        """输出当前所有设备状态为 JSON"""
         status = {
-            "stepper_angles": dict(self.stepper_angles),
-            "stepper_running": dict(self.stepper_running),
-            "stepper_speeds": dict(self.stepper_speeds),
+            "stepper_angles": {str(i): self.stepper_angles[i] for i in range(self.stepper_count)},
+            "stepper_running": {str(i): self.stepper_running[i] for i in range(self.stepper_count)},
+            "stepper_speeds": {str(i): self.stepper_speeds[i] for i in range(self.stepper_count)},
         }
         print(f"[E2E_STATUS] {json.dumps(status, ensure_ascii=False)}", flush=True)
 
-    # ─── 按钮监听 ───
-
-    def _wait_for_button(self) -> bool:
-        if self.test_mode:
-            return True
-        if not self.serial_conns:
-            print("❌ 串口未连接，无法监听按钮")
-            return False
-        print("⏳ 等待按钮...")
-        while self.running:
-            try:
-                for board_id, conn in self.serial_conns.items():
-                    if conn.in_waiting > 0:
-                        line = conn.readline().decode().strip()
-                        if line == "BTN_PRESSED":
-                            print(f"🔘 按钮按下! (面板 {board_id})")
-                            return True
-                        elif line and not line.startswith(("OK,", "ERR,")):
-                            print(f"   [Arduino {board_id}] {line}")
-                time.sleep(0.01)
-            except Exception as e:
-                print(f"❌ 串口错误: {e}")
-                self.serial_conns = {}
-                self.serial_conn = None
-                return False
-        return False
-
-    # ─── 运行模式 ───
+    # ---- run modes ----
 
     def _init_connection(self, mode_name: str):
-        """通用初始化：打印标题 + 连接串口"""
-        print("=" * 50)
-        print(f"  语音控制步进电机 - {mode_name}")
-        print("=" * 50)
+        print("=" * 56)
+        print(f"  Stepper Controller - {mode_name}")
+        print("=" * 56)
         if not self.test_mode and not self._connect_serial():
             print("❌ 无法连接 Arduino，退出")
             sys.exit(1)
 
-    def run(self):
-        """按钮触发模式"""
-        self._init_connection("Whisper 离线语音识别")
-        print("\n🎩 按下 Arduino 按钮开始录音，Ctrl+C 退出\n")
+    def run_stdin(self):
+        self._init_connection("stdin interactive mode")
+        print("\n⌨️ Enter commands. Ctrl+C to exit.\n", flush=True)
 
         while self.running:
-            if not self._wait_for_button():
-                if not self.running:
-                    break
-                if not self._connect_serial():
-                    time.sleep(2)
-                    continue
-            self.listen_and_control()
-        self.cleanup()
-
-    def run_text(self):
-        """文本测试模式"""
-        self._init_connection("文本测试模式")
-        print("\n⌨️ 输入指令，Ctrl+C 退出\n", flush=True)
-
-        while self.running:
-            print("🎤 指令: ", end="", flush=True)
+            print("CMD> ", end="", flush=True)
             line = sys.stdin.readline()
             if not line:
                 break
             text = line.strip()
-            if text:
-                self._process_input(text)
-                if self.one_shot:
-                    break
+            if not text:
+                continue
+            self._process_input(text)
+            if self.one_shot:
+                break
+
         self.cleanup()
-
-    def run_continuous(self):
-        """连续监听模式"""
-        self._init_connection("连续监听模式")
-        print("\n🎩 直接说话即可控制，Ctrl+C 退出\n")
-        self._speak("连续监听模式已启动")
-
-        while self.running:
-            self.listen_and_control()
-            time.sleep(0.5)
-        self.cleanup()
-
-    def listen_and_control(self):
-        """录音 -> 识别 -> 执行"""
-        text = self._record_audio()
-        if not text:
-            self._speak("没听清，请再说一次")
-            return
-        self._process_input(text)
 
     def run_file(self):
-        """文件批处理模式"""
-        self._init_connection("文件批处理模式")
-        print(f"\n📄 读取命令文件: {self.file_path}\n", flush=True)
+        self._init_connection("file batch mode")
+        print(f"\n📄 reading command file: {self.file_path}\n", flush=True)
 
         try:
-            with open(self.file_path, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
+            lines = Path(self.file_path).read_text(encoding="utf-8").splitlines()
         except Exception as e:
             print(f"❌ 无法读取文件: {e}")
             sys.exit(1)
 
         commands = []
         for i, line in enumerate(lines, 1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith('#'):
+            t = line.strip()
+            if not t or t.startswith("#"):
                 continue
-            commands.append((i, stripped))
+            commands.append((i, t))
 
-        print(f"📋 共 {len(commands)} 条命令待执行\n")
-        self._speak(f"开始执行 {len(commands)} 条命令")
+        print(f"📋 total commands: {len(commands)}")
 
-        for line_num, text in commands:
+        for idx, text in commands:
             if not self.running:
-                print("⏹ 用户中断")
                 break
-            print(f"\n{'─' * 40}")
-            print(f"[{line_num}/{len(commands)}] {text}")
-            print(f"{'─' * 40}")
+            print(f"\n--- [{idx}] {text}")
             self._process_input(text)
-            time.sleep(0.1)
+            time.sleep(0.05)
 
-        print(f"\n{'=' * 50}")
-        print("📊 批处理执行完毕")
-        print(f"{'=' * 50}")
         self._generate_report()
         self.cleanup()
 
     def _generate_report(self):
-        """根据日志生成统计分析报告"""
         if not self.log_file or not self.log_file.exists():
-            print("⚠️ 无日志文件，无法生成报告")
             return
 
         entries = []
         try:
-            with open(self.log_file, 'r', encoding='utf-8') as f:
+            with self.log_file.open("r", encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if line:
@@ -1137,130 +860,60 @@ class StepperVoiceController:
             return
 
         if not entries:
-            print("⚠️ 日志为空")
             return
 
         total = len(entries)
-        llm_entries = [e for e in entries if e.get("parser_type") == "llm"]
-        regex_entries = [e for e in entries if e.get("parser_type") == "regex"]
+        parse_failed = sum(1 for e in entries if not e.get("parse_success"))
+        parse_ok_rate = 1.0 - parse_failed / total
 
-        llm_total = len(llm_entries)
-        llm_failed = sum(1 for e in llm_entries if not e.get("parse_success"))
-        llm_error_rate = llm_failed / llm_total if llm_total > 0 else 0
-        llm_times = [e.get("parse_duration_ms", 0) for e in llm_entries if e.get("parse_duration_ms") is not None]
-        llm_avg_time = sum(llm_times) / len(llm_times) if llm_times else 0
-
-        regex_total = len(regex_entries)
-        regex_failed = sum(1 for e in regex_entries if not e.get("parse_success"))
-        regex_error_rate = regex_failed / regex_total if regex_total > 0 else 0
-        regex_times = [e.get("parse_duration_ms", 0) for e in regex_entries if e.get("parse_duration_ms") is not None]
-        regex_avg_time = sum(regex_times) / len(regex_times) if regex_times else 0
-
-        total_failed = sum(1 for e in entries if not e.get("parse_success"))
-        overall_error_rate = total_failed / total if total > 0 else 0
-
-        arduino_entries = [e for e in entries if e.get("arduino_sent") is not None]
-        arduino_success = sum(1 for e in arduino_entries if e.get("arduino_success"))
-        arduino_success_rate = arduino_success / len(arduino_entries) if arduino_entries else 0
+        sent = [e for e in entries if e.get("arduino_sent")]
+        arduino_ok = sum(1 for e in sent if e.get("arduino_success"))
+        arduino_ok_rate = (arduino_ok / len(sent)) if sent else 0.0
 
         total_time = time.time() - self.session_start_time
 
-        print("\n📈 执行统计报告")
-        print(f"{'─' * 40}")
-        print(f"  总命令数:        {total}")
-        print(f"  总耗时:          {total_time:.1f} 秒")
-        print(f"")
-        print(f"  LLM 解析:")
-        print(f"    次数:          {llm_total}")
-        print(f"    错误率:        {llm_error_rate*100:.1f}% ({llm_failed}/{llm_total})")
-        print(f"    平均耗时:      {llm_avg_time:.1f} ms")
-        print(f"")
-        print(f"  RegEx 解析:")
-        print(f"    次数:          {regex_total}")
-        print(f"    错误率:        {regex_error_rate*100:.1f}% ({regex_failed}/{regex_total})")
-        print(f"    平均耗时:      {regex_avg_time:.1f} ms")
-        print(f"")
-        print(f"  总体解析错误率:  {overall_error_rate*100:.1f}% ({total_failed}/{total})")
-        print(f"  Arduino 成功率:  {arduino_success_rate*100:.1f}% ({arduino_success}/{len(arduino_entries)})")
-        print(f"{'─' * 40}")
-
-        summary = f"共执行 {total} 条命令，解析成功率 {(1-overall_error_rate)*100:.0f}%，Arduino 成功率 {arduino_success_rate*100:.0f}%"
-        self._speak(summary)
-
-        report = {
-            "timestamp": datetime.now().isoformat(),
-            "log_file": str(self.log_file),
-            "total_commands": total,
-            "total_time_seconds": round(total_time, 2),
-            "llm": {
-                "count": llm_total,
-                "error_rate": round(llm_error_rate, 4),
-                "failed_count": llm_failed,
-                "avg_parse_time_ms": round(llm_avg_time, 2),
-            },
-            "regex": {
-                "count": regex_total,
-                "error_rate": round(regex_error_rate, 4),
-                "failed_count": regex_failed,
-                "avg_parse_time_ms": round(regex_avg_time, 2),
-            },
-            "overall": {
-                "parse_error_rate": round(overall_error_rate, 4),
-                "parse_failed_count": total_failed,
-            },
-            "arduino": {
-                "total_sent": len(arduino_entries),
-                "success_count": arduino_success,
-                "success_rate": round(arduino_success_rate, 4),
-            },
-        }
-        report_path = self.log_file.parent / f"report_{self.log_file.stem.replace('voice_controller_', '')}.json"
-        try:
-            with open(report_path, 'w', encoding='utf-8') as f:
-                json.dump(report, f, ensure_ascii=False, indent=2)
-            print(f"📄 报告已保存: {report_path}")
-        except Exception as e:
-            print(f"⚠️ 保存报告失败: {e}")
+        print("\n📈 report")
+        print("-" * 40)
+        print(f"total commands: {total}")
+        print(f"parse success: {parse_ok_rate * 100:.1f}% ({total - parse_failed}/{total})")
+        print(f"arduino success: {arduino_ok_rate * 100:.1f}% ({arduino_ok}/{len(sent)})")
+        print(f"total time: {total_time:.1f}s")
+        print("-" * 40)
 
     def cleanup(self):
         for conn in list(self.serial_conns.values()):
-            if conn and conn.is_open:
-                conn.close()
-        print("\n👋 已退出")
+            try:
+                if conn and conn.is_open:
+                    conn.close()
+            except Exception:
+                pass
+        print("\n👋 bye")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="语音控制步进电机")
-    parser.add_argument('--text', action='store_true', help='文本输入模式')
-    parser.add_argument('--test', action='store_true', help='测试模式')
-    parser.add_argument('--continuous', action='store_true', help='连续监听模式')
-    parser.add_argument('--file', type=str, help='文件批处理模式：从指定文件读取命令')
-    parser.add_argument('--boards', type=int, default=None, help='仅使用指定数量的 Arduino 面板，默认自动检测')
-    parser.add_argument('--status-json', action='store_true', help='E2E: 执行后输出 JSON 状态')
-    parser.add_argument('--no-feedback', action='store_true', help='E2E: 禁用 TTS 语音反馈')
-    parser.add_argument('--one-shot', action='store_true', help='E2E: 执行一次后退出')
-    parser.add_argument('--no-llm', action='store_true', help='E2E: 禁用 LLM 解析，仅使用正则解析')
+    parser = argparse.ArgumentParser(description="Stepper controller (stdin-first)")
+    parser.add_argument("--test", action="store_true", help="test mode without arduino")
+    parser.add_argument("--file", type=str, help="batch mode from text file")
+    parser.add_argument("--boards", type=int, default=None, help="max number of boards to use")
+    parser.add_argument("--status-json", action="store_true", help="print status json after each command")
+    parser.add_argument("--no-feedback", action="store_true", help="disable speak output")
+    parser.add_argument("--one-shot", action="store_true", help="execute one command then exit")
     args = parser.parse_args()
 
     controller = StepperVoiceController(
         test_mode=args.test,
-        text_mode=args.text,
         file_path=args.file,
         board_count=args.boards,
         status_json=args.status_json,
         no_feedback=args.no_feedback,
         one_shot=args.one_shot,
-        no_llm=args.no_llm,
     )
+
     try:
         if args.file:
             controller.run_file()
-        elif args.text:
-            controller.run_text()
-        elif args.continuous:
-            controller.run_continuous()
         else:
-            controller.run()
+            controller.run_stdin()
     except KeyboardInterrupt:
         controller.running = False
         controller.cleanup()

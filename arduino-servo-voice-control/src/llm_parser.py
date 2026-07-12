@@ -6,9 +6,12 @@ Falls back to regex parser when LLM is unavailable.
 import json
 import os
 import time
-from typing import Optional
+from typing import Optional, Any
 
-from openai import OpenAI
+try:
+    from openai import OpenAI
+except ModuleNotFoundError:  # optional dependency in stdin-first mode
+    OpenAI = None
 
 
 class LLMCommandParser:
@@ -36,7 +39,7 @@ class LLMCommandParser:
         self.model = model or os.getenv("MLX_MODEL", self.DEFAULT_MODEL)
         self.stepper_names = stepper_names or dict(self.DEFAULT_STEPPER_NAMES)
         self.stepper_aliases = stepper_aliases or {}
-        self.client: Optional[OpenAI] = None
+        self.client: Optional[Any] = None
         self.available = False
         self._init_client()
 
@@ -135,6 +138,12 @@ When truly nonsensical:
 
     def _init_client(self):
         """初始化 OpenAI client 并检测 MLX server 可用性"""
+        if OpenAI is None:
+            self.available = False
+            self.client = None
+            print("⚠️ openai 未安装，LLM 解析不可用")
+            return
+
         try:
             self.client = OpenAI(
                 base_url=self.base_url,
@@ -259,11 +268,11 @@ When truly nonsensical:
         depth = 0
         start = None
         for i, ch in enumerate(content):
-            if ch == '{{':
+            if ch == '{':
                 if start is None:
                     start = i
                 depth += 1
-            elif ch == '}}':
+            elif ch == '}':
                 depth -= 1
                 if depth == 0 and start is not None:
                     return content[start:i+1]

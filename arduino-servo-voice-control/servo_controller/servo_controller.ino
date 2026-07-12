@@ -38,6 +38,7 @@ const char CMD_STEPPER_CW     = 'U';
 const char CMD_STEPPER_CCW    = 'V';
 const char CMD_STEPPER_HOME   = 'W';
 const char CMD_STEPPER_CONT   = 'X';
+const char CMD_STEPPER_STEPS  = 'Y';
 const char CMD_STEPPER_SPEED  = 'C';
 const char CMD_STEPPER_STOP   = 'Z';
 const char CMD_BATCH_HOME     = 'D';
@@ -255,7 +256,7 @@ void processCommand(String cmd) {
   // 步进命令
   if (action == CMD_STEPPER_ABS || action == CMD_STEPPER_CW ||
       action == CMD_STEPPER_CCW || action == CMD_STEPPER_HOME ||
-      action == CMD_STEPPER_CONT || action == CMD_STEPPER_SPEED ||
+      action == CMD_STEPPER_CONT || action == CMD_STEPPER_STEPS || action == CMD_STEPPER_SPEED ||
       action == CMD_STEPPER_STOP) {
     if (devId < 0 || devId >= STEPPER_COUNT) {
       Serial.println("ERR,03");
@@ -298,6 +299,12 @@ void executeStepper(int id, char action, int value, int speed) {
         Serial.println("ERR,04");
         return;
       }
+      break;
+    case CMD_STEPPER_STEPS: // Y: 按步数移动 (value 可正可负)
+      stepStepper(id, value, speed);
+      stepperSpeed[id] = constrain(speed, 1, 10);
+      stepperRunning[id] = false;
+      stepperDir[id] = 0;
       break;
     case CMD_STEPPER_SPEED:// C: 设置速度
       stepperSpeed[id] = constrain(value, 1, 10);
