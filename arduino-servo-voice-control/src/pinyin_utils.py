@@ -464,10 +464,10 @@ class StepperCommandMatcher:
     SPEED_KEYWORDS = {
         "man": 2,
         "man su": 2,
-        "zhong": 5,
-        "zhong su": 5,
-        "kuai": 8,
-        "kuai su": 8,
+        "zhong": 10,
+        "zhong su": 10,
+        "kuai": 20,
+        "kuai su": 20,
     }
 
     def _extract_speed(self, text_pinyin: str) -> Optional[int]:
