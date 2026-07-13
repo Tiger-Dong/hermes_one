@@ -62,3 +62,22 @@ def test_case_insensitive_and_thousand_separator():
     cmd = c._parse_command("StEp 4: MoVe Backward 1,000 StEpS Quickly")
     assert cmd == ("Y,3,-1000,9", "Step 4 move backward 1000 steps", 3, "stepper", 9)
     c.cleanup()
+
+
+def test_rotate_supports_spoken_english_numbers():
+    c = _ctrl()
+    assert c._parse_command("Step two: Rotate counterclockwise, fifteen degrees.") == (
+        "V,1,15,5",
+        "Step 2 rotate counterclockwise 15 degrees",
+        1,
+        "stepper",
+        5,
+    )
+    assert c._parse_command("Step four: Rotate fifty degrees.") == (
+        "U,3,50,5",
+        "Step 4 rotate clockwise 50 degrees",
+        3,
+        "stepper",
+        5,
+    )
+    c.cleanup()

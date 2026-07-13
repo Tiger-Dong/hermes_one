@@ -79,7 +79,7 @@ class StepperVoiceController:
         "six": 6,
     }
 
-    SMALL_NUMBER_WORDS = {
+    VALUE_NUMBER_WORDS = {
         "zero": 0,
         "one": 1,
         "two": 2,
@@ -100,8 +100,6 @@ class StepperVoiceController:
         "seventeen": 17,
         "eighteen": 18,
         "nineteen": 19,
-    }
-    TENS_NUMBER_WORDS = {
         "twenty": 20,
         "thirty": 30,
         "forty": 40,
@@ -294,6 +292,7 @@ class StepperVoiceController:
             print(f"⚠️ 日志写入失败: {e}")
 
     def _speak(self, text: str):
+        print(f"🔊 {text}")
         if sys.platform == "darwin":
             try:
                 subprocess.run(
@@ -305,7 +304,6 @@ class StepperVoiceController:
                 return
             except Exception:
                 pass
-        print(f"🔊 {text}")
 
     def _speak_and_log(self, entry: dict, text: str):
         entry["tts_messages"].append(text)
@@ -674,59 +672,64 @@ class StepperVoiceController:
             return None
         return int(m.group(1))
 
-    def _words_to_int(self, tokens: list[str]) -> Optional[int]:
+    def _parse_spoken_number(self, text: str) -> Optional[int]:
+        tokens = [t for t in re.split(r"[\s-]+", text.strip().lower()) if t]
+        if not tokens:
+            return None
+
         total = 0
         current = 0
-        found = False
+        matched = False
 
         for token in tokens:
             if token == "and":
                 continue
-            if token in self.SMALL_NUMBER_WORDS:
-                current += self.SMALL_NUMBER_WORDS[token]
-                found = True
-                continue
-            if token in self.TENS_NUMBER_WORDS:
-                current += self.TENS_NUMBER_WORDS[token]
-                found = True
-                continue
             if token == "hundred":
                 current = max(1, current) * 100
-                found = True
+                matched = True
                 continue
             if token == "thousand":
                 total += max(1, current) * 1000
                 current = 0
-                found = True
+                matched = True
                 continue
-            return None
 
-        if not found:
+            value = self.VALUE_NUMBER_WORDS.get(token)
+            if value is None:
+                return None
+            current += value
+            matched = True
+
+        if not matched:
             return None
         return total + current
 
-    def _extract_number_before_unit(self, text: str, unit_pattern: str) -> Optional[int]:
-        match = re.search(rf"\b(?P<prefix>.*?)\s+{unit_pattern}\b", text)
-        if not match:
+    def _extract_quantity_before_unit(self, text: str, unit_tokens: set[str]) -> Optional[int]:
+        tokens = re.findall(r"[a-z]+|[0-9]+", text.lower())
+        if not tokens:
             return None
 
-        prefix = match.group("prefix").replace("-", " ").strip()
-        digit_match = re.search(r"([0-9]+)\s*$", prefix)
-        if digit_match:
-            return int(digit_match.group(1))
+        number_word_tokens = set(self.VALUE_NUMBER_WORDS) | {"and", "hundred", "thousand"}
+        for idx, token in enumerate(tokens):
+            if token not in unit_tokens:
+                continue
 
-        tokens = re.findall(r"[a-z]+", prefix)
-        number_tokens: list[str] = []
-        for token in reversed(tokens):
-            if token in self.SMALL_NUMBER_WORDS or token in self.TENS_NUMBER_WORDS or token in {"hundred", "thousand", "and"}:
-                number_tokens.append(token)
-            elif number_tokens:
-                break
+            if idx > 0 and tokens[idx - 1].isdigit():
+                return int(tokens[idx - 1])
 
-        if not number_tokens:
-            return None
+            parts = []
+            j = idx - 1
+            while j >= 0 and tokens[j] in number_word_tokens:
+                parts.append(tokens[j])
+                j -= 1
 
-        return self._words_to_int(list(reversed(number_tokens)))
+            if parts:
+                parts.reverse()
+                value = self._parse_spoken_number(" ".join(parts))
+                if value is not None:
+                    return value
+
+        return None
 
     def _parse_direction(self, text: str, default: str = "forward") -> str:
         if self.REVERSE_DIRECTION_PATTERN.search(text):
@@ -768,7 +771,7 @@ class StepperVoiceController:
         if re.search(r"\brotate\b", body):
             direction = self._parse_direction(body, default="forward")
 
-            degrees = self._extract_number_before_unit(body, r"degrees?")
+            degrees = self._extract_quantity_before_unit(body, {"degree", "degrees"})
             if degrees is None:
                 return None
 
@@ -792,7 +795,7 @@ class StepperVoiceController:
         if re.search(r"\bmove\b", body):
             direction = self._parse_direction(body, default="forward")
 
-            degrees = self._extract_number_before_unit(body, r"degrees?")
+            degrees = self._extract_quantity_before_unit(body, {"degree", "degrees"})
             if degrees is not None:
                 action = "U" if direction == "forward" else "V"
                 direction_desc = "forward" if direction == "forward" else "backward"
@@ -804,7 +807,7 @@ class StepperVoiceController:
                     speed,
                 )
 
-            num = self._extract_number_before_unit(body, r"steps?")
+            num = self._extract_quantity_before_unit(body, {"step", "steps"})
 
             if num is not None:
                 signed_steps = num if direction == "forward" else -num
