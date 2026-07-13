@@ -118,12 +118,15 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 - move 方向：`forward` / `backward`（缺省 `forward`）
 - rotate 数值：`N degrees`
 - move 数值：`N steps`，省略数字表示持续 move
+- 数值支持阿拉伯数字与英文数字词（如 `15` / `fifteen`，`50` / `fifty`）
 - 速度：`quickly`(9) / `slowly`(2)，缺省 5
 
 示例：
 - `step 1 rotate clockwise 20 degrees`
 - `step 2 rotate 50 degrees slowly`
 - `step two rotate counterclockwise 15 degrees`
+- `step two rotate counterclockwise fifteen degrees`
+- `step four rotate fifty degrees`
 - `step three move forward`
 - `step 2 move forward quickly`
 - `step four move forward 1000 steps`
