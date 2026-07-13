@@ -6,13 +6,10 @@
 
 ## 近期变更（已对齐当前代码）
 
-- 默认步进命名已扩展为 6 个设备：`0=张飞`，`1=赵云`，`2=前张飞`，`3=前赵云`，`4=右张飞`，`5=右赵云`（仍可在代码中自定义）。
-- 当前程序默认会自动探测最多 `3` 块 Arduino 面板；每块面板控制 `2` 个步进，共最多 `6` 个步进，也可通过 `--boards` 或 `ARDUINO_BOARD_COUNT` 限制使用数量。
-- 指令解析流程为：英文规则解析（忽略大小写），无 Whisper、无按钮依赖。
-- 输入处理链路已做小范围重构：解析、日志写入、批量命令执行、步进命令执行已拆分为独立辅助函数，代码更易读也更便于复用。
-- LLM 提示词已强化：纯“慢/中/快”优先识别为速度设置（`C`），并增强同音错字容错。
-- 文件批处理模式执行结束后会自动输出统计并生成 JSON 报告到 `logs/`。
-- 新增定向回归测试 `tests/test_voice_controller_flow.py`，覆盖 Regex 命中、LLM fallback、批量状态查询和步进状态更新。
+- 程序默认自动探测最多 `3` 块 Arduino 面板；每块面板控制 `2` 个步进，共最多 `6` 个步进，可通过 `--boards` 或 `ARDUINO_BOARD_COUNT` 限制使用数量。
+- 指令解析流程为英文规则解析（忽略大小写）。
+- 文件批处理模式执行结束后会输出统计并生成 JSON 报告到 `logs/`。
+- 新增英文命令回归测试（flow + e2e + parse 矩阵）。
 
 ## 功能特性
 
@@ -71,22 +68,14 @@ Arduino Uno
 
 ## 软件安装
 
-### 1. 安装系统依赖
-
-`PyAudio` 在 macOS 上需要 `portaudio` 头文件和动态库。首次安装前先执行：
-
-```bash
-brew install portaudio
-```
-
-### 2. 安装 Python 依赖
+### 1. 安装 Python 依赖
 
 ```bash
 cd arduino-servo-voice-control
 uv sync
 ```
 
-### 3. 上传 Arduino 固件
+### 2. 上传 Arduino 固件
 
 ```bash
 # 打开 Arduino IDE
@@ -105,7 +94,7 @@ uv run voice_controller.py
 uv run voice_controller.py --test
 
 # 文件批处理模式
-uv run voice_controller.py --file tests/e2e/test_commands_pinyin.txt
+uv run voice_controller.py --file tests/e2e/test_commands_english.txt
 
 # 只使用 1 块 Arduino 面板（2 个步进）
 uv run voice_controller.py --boards 1
@@ -142,54 +131,7 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 - `step 2 move backward`
 - `step 2 stop`
 
-## 语音指令
-
-### 基本控制
-
-| 语音指令 | 动作 |
-|---------|------|
-| "转到90度" / "转到一百二十度" | 绝对角度定位 |
-| "顺时针30度" / "逆时针45度" | 相对旋转 |
-| "正转" / "反转" / "旋转" | 连续旋转 |
-| "停止" | 停止旋转 |
-| "归零" / "回零" | 回到0度位置 |
-| "全部归零" / "全部归位" | 所有步进批量移动到统一位置 |
-| "汇报状态" | 查询当前所有步进角度 |
-
-### 速度控制
-
-| 语音指令 | 动作 |
-|---------|------|
-| "慢速" / "中速" / "快速" | 设置当前设备速度 |
-| "张飞快速" / "赵云慢速" / "三号中速" | 设置指定设备速度 |
-
-### 设备选择
-
-| 语音指令 | 目标设备 |
-|---------|---------|
-| （默认） | 步进 #0（张飞 / 一号） |
-| "张飞" / "一号" | 步进 #0 |
-| "赵云" / "二号" | 步进 #1 |
-| "前张飞" / "三号" | 步进 #2 |
-| "前赵云" / "四号" | 步进 #3 |
-| "右张飞" / "五号" | 步进 #4 |
-| "右赵云" / "六号" | 步进 #5 |
-
-### 同音字容错示例
-
-系统使用拼音归一化，以下错误输入均可正确识别：
-
-| 错误输入 | 拼音 | 正确识别为 |
-|---------|------|-----------|
-| "不禁归零" | bu jin gui ling | 步进归零 |
-| "部近玄转" | bu jin xuan zhuan | 步进旋转 |
-| "国灵" | gui ling | 归零 |
-| "正传" | zheng zhuan | 正转 |
-| "反传" | fan zhuan | 反转 |
-| "庭止" | ting zhi | 停止 |
-| "顺序针" | shun shi zhen | 顺时针 |
-
-## 串口协议 V4
+## 串口协议 V5
 
 ### 命令格式
 
@@ -229,15 +171,17 @@ Step 编号与物理设备的对应关系由 `config/stepper_mapping.json` 持�
 
 ```
 arduino-servo-voice-control/
-├── voice_controller.py      # 主程序（语音控制入口）
+├── voice_controller.py      # 主程序（stdin 文本控制入口）
 ├── src/
-│   ├── llm_parser.py        # LLM 指令解析器
+│   ├── test_framework/      # 指标与集成测试工具
 │   └── ...
 ├── servo_controller/
-│   └── servo_controller.ino # Arduino 固件（步进专用 V4）
+│   └── servo_controller.ino # Arduino 固件（步进专用 V5）
 ├── tests/
 │   ├── test_voice_controller_flow.py # 输入处理与执行分发的定向回归测试
-│   ├── test_english_command_parse.py  # 英文命令解析测试
+│   ├── test_english_command_parse.py # 英文命令解析测试
+│   ├── test_command_parse.py         # 英文命令解析矩阵测试
+│   ├── test_stepper_parse.py         # 英文步进解析矩阵测试
 │   ├── test_stepper_protocol.py    # 串口协议测试
 │   ├── e2e/                        # 端到端命令与文本模式测试
 │   └── integration/                # 集成与报表相关测试
@@ -261,12 +205,11 @@ python analyze_log.py logs/voice_controller_*.jsonl --json report.json --csv rep
 
 ## 开发计划
 
-- [x] Phase 1: 基础语音控制
-- [x] Phase 2: 步进电机支持
-- [x] Phase 3: 连续旋转 + 速度控制
-- [x] Phase 4: LLM 自然语言解析
-- [x] Phase 5: 批量处理 + 日志 + 测试工具
-- [x] Phase 6: 去舵机化 + 拼音归一化 + 命名变量
+- [x] Phase 1: 步进电机基础控制
+- [x] Phase 2: 连续旋转 + 速度控制
+- [x] Phase 3: 文本 stdin + 英文命令解析
+- [x] Phase 4: 批处理 + 日志 + 分析工具
+- [x] Phase 5: 稳定映射 + 回归测试迁移
 
 ## 许可证
 

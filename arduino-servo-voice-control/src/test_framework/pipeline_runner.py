@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Pipeline 执行器 — 封装「音频 → Whisper → 命令解析 → 执行 → TTS 反馈」完整链路
+Pipeline 执行器 — 封装「输入 → 解析 → 执行 → 反馈」链路。
 
 使用:
     from src.test_framework.pipeline_runner import PipelineRunner
@@ -9,7 +9,7 @@ Pipeline 执行器 — 封装「音频 → Whisper → 命令解析 → 执行 �
 
     controller = ServoVoiceController(test_mode=True)
     runner = PipelineRunner(controller)
-    result = runner.run("tests/fixtures/audio/舵机左转三十度_xxx.wav")
+    result = runner.run("tests/fixtures/audio/sample.wav")
     print(result.recognized_text, result.e2e_latency_ms)
 """
 
@@ -161,21 +161,8 @@ class PipelineRunner:
         这是一个简化的推断，仅用于测试报告。
         真实命令通过 _process_input 内部执行。
         """
-        from voice_controller import ServoVoiceController
-        # 借用正则解析逻辑来推断（不改变状态）
-        ctrl = self.controller
-        old_angle = dict(ctrl.current_angles)
-        old_stepper = dict(ctrl.stepper_angles)
-        old_running = dict(ctrl.stepper_running)
-
-        # 调用 _parse_command 来推断命令（不执行）
-        parsed = ctrl._parse_command(text)
+        parsed = self.controller._parse_command(text)
         if not parsed:
-            return []
-
-        # 根据输入文本推断可能执行的串口命令
-        # 这是一个简化版本，实际测试中可以通过更精确的方式捕获
-        if parsed is None:
             return []
         if isinstance(parsed, tuple) and len(parsed) >= 1:
             return [parsed[0]]
