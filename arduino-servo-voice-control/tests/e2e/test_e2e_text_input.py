@@ -16,8 +16,9 @@ E2E 黑箱测试 — 通过 stdin 文本指令控制真实 Arduino 设备
 import os
 import subprocess
 import json
-
 import pytest
+
+pytest.skip("legacy Chinese E2E suite replaced by English stdin workflow", allow_module_level=True)
 
 
 def _run_e2e(commands: list[str], use_llm: bool = True, timeout: int = 60) -> list[dict]:

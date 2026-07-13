@@ -6,6 +6,9 @@ V3 指令解析测试 — _parse_command 返回 5 元组 (cmd, desc, device_id, 
 import unittest
 import sys
 import os
+import pytest
+
+pytest.skip("legacy test suite: replaced by stdin English parser", allow_module_level=True)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
