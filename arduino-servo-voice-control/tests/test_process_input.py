@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Process input tests for stdin-first English controller."""
 
+import contextlib
+import io
+
 from voice_controller import ServoVoiceController
 
 
@@ -36,7 +39,7 @@ def test_move_steps_and_continuous_then_stop():
     assert ctrl.stepper_angles[1] == expected
     assert ctrl.log_entries[-1]["parsed_command"] == "Y,1,-100,5"
 
-    ctrl._process_input("step two move forward quickly")
+    ctrl._process_input("step two move forward continuously quickly")
     assert ctrl.stepper_running[1] is True
     assert ctrl.stepper_speeds[1] == 9
     assert ctrl.log_entries[-1]["parsed_command"] == "X,1,1,9"
@@ -71,9 +74,27 @@ def test_batch_commands_and_status_json_path():
 
 def test_unrecognized_input_records_parse_failure():
     ctrl = MockController()
-    ctrl._process_input("weather is good")
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        ctrl._process_input("weather is good")
 
     assert ctrl.log_entries[-1]["parse_success"] is False
     assert ctrl.log_entries[-1]["parse_error"] == "unable to parse command"
     assert ctrl.log_entries[-1]["arduino_sent"] is None
+    assert ctrl.log_entries[-1]["tts_messages"][-1] == "Unable to understand your command. Please try again."
+    assert "Unable to understand your command. Please try again." in output.getvalue()
+    ctrl.cleanup()
+
+
+def test_missing_continuous_keyword_is_parse_failure():
+    ctrl = MockController()
+    output = io.StringIO()
+
+    with contextlib.redirect_stdout(output):
+        ctrl._process_input("step 2 move backward quickly")
+
+    assert ctrl.log_entries[-1]["parse_success"] is False
+    assert ctrl.log_entries[-1]["parse_error"] == "unable to parse command"
+    assert ctrl.log_entries[-1]["tts_messages"][-1] == "Unable to understand your command. Please try again."
+    assert "Unable to understand your command. Please try again." in output.getvalue()
     ctrl.cleanup()

@@ -59,7 +59,7 @@ def test_continuous_move_and_stop_sequence():
     statuses, stdout = _run_e2e(
         [
             "all home",
-            "step 2 move forward quickly",
+            "step 2 move forward continuously quickly",
             "step two stop",
         ]
     )

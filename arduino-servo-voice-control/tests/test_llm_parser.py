@@ -46,10 +46,12 @@ def test_move_steps_and_continuous_defaults():
     assert c._parse_command("step 3 move 200 steps") == (
         "Y,2,200,5", "Step 3 move forward 200 steps", 2, "stepper", 5
     )
-    assert c._parse_command("step 3 move backward") == (
+    assert c._parse_command("step 3 move backward") is None
+    assert c._parse_command("step 3 move backward continuously") == (
         "X,2,2,5", "Step 3 move backward continuously", 2, "stepper", 5
     )
-    assert c._parse_command("step 3 move") == (
+    assert c._parse_command("step 3 move") is None
+    assert c._parse_command("step 3 move continuously") == (
         "X,2,1,5", "Step 3 move forward continuously", 2, "stepper", 5
     )
     c.cleanup()

@@ -1,10 +1,23 @@
 {
   "version": 1,
   "slots": {
-    "0": null,
-    "1": null,
-    "2": null
+    "0": {
+      "fingerprint": "vidpidloc:1a86:7523:0-1.1",
+      "last_device": "/dev/cu.usbserial-110"
+    },
+    "1": {
+      "fingerprint": "vidpidloc:1a86:7523:2-1",
+      "last_device": "/dev/cu.usbserial-210"
+    },
+    "2": {
+      "fingerprint": "vidpidloc:1a86:7523:1-1",
+      "last_device": "/dev/cu.usbserial-5"
+    }
   },
-  "port_assignments": {},
-  "updated_at": "2026-07-13T00:42:28.027353"
+  "port_assignments": {
+    "vidpidloc:1a86:7523:0-1.1": 0,
+    "vidpidloc:1a86:7523:2-1": 1,
+    "vidpidloc:1a86:7523:1-1": 2
+  },
+  "updated_at": "2026-07-13T16:15:58.378920"
 }

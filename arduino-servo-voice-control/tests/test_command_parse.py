@@ -30,21 +30,44 @@ def test_rotate_defaults_and_direction():
 
 def test_move_commands_with_and_without_steps():
     c = _ctrl()
-    assert c._parse_command("step 2 move forward") == (
-        "X,1,1,5", "Step 2 move forward continuously", 1, "stepper", 5
-    )
-    assert c._parse_command("step 2 move backward") == (
-        "X,1,2,5", "Step 2 move backward continuously", 1, "stepper", 5
-    )
+    assert c._parse_command("step 2 move forward") is None
+    assert c._parse_command("step 2 move backward") is None
     assert c._parse_command("step two move backward 100 steps") == (
         "Y,1,-100,5", "Step 2 move backward 100 steps", 1, "stepper", 5
+    )
+    assert c._parse_command("step two move backwards fifty degrees") == (
+        "V,1,50,5", "Step 2 move backward 50 degrees", 1, "stepper", 5
+    )
+    c.cleanup()
+
+
+def test_move_degrees_and_counterclockwise_variants():
+    c = _ctrl()
+    assert c._parse_command("step two move backward 50 degrees") == (
+        "V,1,50,5", "Step 2 move backward 50 degrees", 1, "stepper", 5
+    )
+    assert c._parse_command("step two move backwards 50 degrees") == (
+        "V,1,50,5", "Step 2 move backward 50 degrees", 1, "stepper", 5
+    )
+    assert c._parse_command("step two move backward continuously") == (
+        "X,1,2,5", "Step 2 move backward continuously", 1, "stepper", 5
+    )
+    assert c._parse_command("step two move counter clockwise continuously") == (
+        "X,1,2,5", "Step 2 move backward continuously", 1, "stepper", 5
+    )
+    assert c._parse_command("step two move counter clockwise 50 degrees") == (
+        "V,1,50,5", "Step 2 move backward 50 degrees", 1, "stepper", 5
+    )
+    assert c._parse_command("step two move backward one hundred and eighty degrees") == (
+        "V,1,180,5", "Step 2 move backward 180 degrees", 1, "stepper", 5
     )
     c.cleanup()
 
 
 def test_speed_words():
     c = _ctrl()
-    assert c._parse_command("step 2 move forward quickly")[0] == "X,1,1,9"
+    assert c._parse_command("step 2 move forward quickly") is None
+    assert c._parse_command("step 2 move forward continuously quickly")[0] == "X,1,1,9"
     assert c._parse_command("step 2 rotate 30 degrees slowly")[0] == "U,1,30,2"
     c.cleanup()
 

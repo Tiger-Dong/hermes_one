@@ -79,6 +79,53 @@ class StepperVoiceController:
         "six": 6,
     }
 
+    SMALL_NUMBER_WORDS = {
+        "zero": 0,
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+        "eleven": 11,
+        "twelve": 12,
+        "thirteen": 13,
+        "fourteen": 14,
+        "fifteen": 15,
+        "sixteen": 16,
+        "seventeen": 17,
+        "eighteen": 18,
+        "nineteen": 19,
+    }
+    TENS_NUMBER_WORDS = {
+        "twenty": 20,
+        "thirty": 30,
+        "forty": 40,
+        "fifty": 50,
+        "sixty": 60,
+        "seventy": 70,
+        "eighty": 80,
+        "ninety": 90,
+    }
+
+    FORWARD_DIRECTION_PATTERN = re.compile(
+        r"\b(?:forward|forwards|clockwise|cw)\b",
+        flags=re.IGNORECASE,
+    )
+    REVERSE_DIRECTION_PATTERN = re.compile(
+        r"\b(?:backward|backwards|counter\s*-?\s*clockwise|counterclockwise|ccw)\b",
+        flags=re.IGNORECASE,
+    )
+    CONTINUOUS_MOVE_PATTERN = re.compile(
+        r"\b(?:continuous|continuously|continues)\b",
+        flags=re.IGNORECASE,
+    )
+    PARSE_FAILURE_MESSAGE = "Unable to understand your command. Please try again."
+
     def __init__(
         self,
         test_mode: bool = False,
@@ -627,6 +674,67 @@ class StepperVoiceController:
             return None
         return int(m.group(1))
 
+    def _words_to_int(self, tokens: list[str]) -> Optional[int]:
+        total = 0
+        current = 0
+        found = False
+
+        for token in tokens:
+            if token == "and":
+                continue
+            if token in self.SMALL_NUMBER_WORDS:
+                current += self.SMALL_NUMBER_WORDS[token]
+                found = True
+                continue
+            if token in self.TENS_NUMBER_WORDS:
+                current += self.TENS_NUMBER_WORDS[token]
+                found = True
+                continue
+            if token == "hundred":
+                current = max(1, current) * 100
+                found = True
+                continue
+            if token == "thousand":
+                total += max(1, current) * 1000
+                current = 0
+                found = True
+                continue
+            return None
+
+        if not found:
+            return None
+        return total + current
+
+    def _extract_number_before_unit(self, text: str, unit_pattern: str) -> Optional[int]:
+        match = re.search(rf"\b(?P<prefix>.*?)\s+{unit_pattern}\b", text)
+        if not match:
+            return None
+
+        prefix = match.group("prefix").replace("-", " ").strip()
+        digit_match = re.search(r"([0-9]+)\s*$", prefix)
+        if digit_match:
+            return int(digit_match.group(1))
+
+        tokens = re.findall(r"[a-z]+", prefix)
+        number_tokens: list[str] = []
+        for token in reversed(tokens):
+            if token in self.SMALL_NUMBER_WORDS or token in self.TENS_NUMBER_WORDS or token in {"hundred", "thousand", "and"}:
+                number_tokens.append(token)
+            elif number_tokens:
+                break
+
+        if not number_tokens:
+            return None
+
+        return self._words_to_int(list(reversed(number_tokens)))
+
+    def _parse_direction(self, text: str, default: str = "forward") -> str:
+        if self.REVERSE_DIRECTION_PATTERN.search(text):
+            return "backward"
+        if self.FORWARD_DIRECTION_PATTERN.search(text):
+            return "forward"
+        return default
+
     def _parse_command(self, text: str) -> Optional[tuple]:
         """Return (cmd, desc, device_id, device_type, speed)."""
         raw = text.strip()
@@ -658,16 +766,13 @@ class StepperVoiceController:
 
         # rotate [clockwise|counterclockwise] [N] degrees
         if re.search(r"\brotate\b", body):
-            direction = "clockwise"
-            if re.search(r"\bcounter\s*clockwise\b|\bcounterclockwise\b", body):
-                direction = "counterclockwise"
+            direction = self._parse_direction(body, default="forward")
 
-            m_deg = re.search(r"\b([0-9]+)\s+degrees?\b", body)
-            degrees = int(m_deg.group(1)) if m_deg else None
+            degrees = self._extract_number_before_unit(body, r"degrees?")
             if degrees is None:
                 return None
 
-            if direction == "clockwise":
+            if direction == "forward":
                 return (
                     f"U,{device_id},{degrees},{speed}",
                     f"Step {device_id + 1} rotate clockwise {degrees} degrees",
@@ -683,14 +788,23 @@ class StepperVoiceController:
                 speed,
             )
 
-        # move [forward|backward] [N steps]
+        # move [forward|backward|clockwise|counterclockwise] [N steps|N degrees]
         if re.search(r"\bmove\b", body):
-            direction = "forward"
-            if re.search(r"\bbackward\b", body):
-                direction = "backward"
+            direction = self._parse_direction(body, default="forward")
 
-            m_steps = re.search(r"\b([0-9]+)\s+steps?\b", body)
-            num = int(m_steps.group(1)) if m_steps else None
+            degrees = self._extract_number_before_unit(body, r"degrees?")
+            if degrees is not None:
+                action = "U" if direction == "forward" else "V"
+                direction_desc = "forward" if direction == "forward" else "backward"
+                return (
+                    f"{action},{device_id},{degrees},{speed}",
+                    f"Step {device_id + 1} move {direction_desc} {degrees} degrees",
+                    device_id,
+                    "stepper",
+                    speed,
+                )
+
+            num = self._extract_number_before_unit(body, r"steps?")
 
             if num is not None:
                 signed_steps = num if direction == "forward" else -num
@@ -702,7 +816,10 @@ class StepperVoiceController:
                     speed,
                 )
 
-            # no numeric steps => continuous move
+            if not self.CONTINUOUS_MOVE_PATTERN.search(body):
+                return None
+
+            # explicit continuous move
             direction_code = 1 if direction == "forward" else 2
             return (
                 f"X,{device_id},{direction_code},{speed}",
@@ -785,7 +902,8 @@ class StepperVoiceController:
         if not cmd:
             entry["parse_success"] = False
             entry["parse_error"] = "unable to parse command"
-            self._speak_and_log(entry, f"unable to understand: {text}")
+            self._speak_and_log(entry, self.PARSE_FAILURE_MESSAGE)
+            print(self.PARSE_FAILURE_MESSAGE, flush=True)
             self._write_log(entry)
             return
 

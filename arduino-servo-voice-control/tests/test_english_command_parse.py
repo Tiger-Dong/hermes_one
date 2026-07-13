@@ -22,12 +22,12 @@ class ParseTests(unittest.TestCase):
         cmd = self.ctrl._parse_command("step 2 rotate 50 degrees slowly")
         self.assertEqual(cmd, ("U,1,50,2", "Step 2 rotate clockwise 50 degrees", 1, "stepper", 2))
 
-    def test_move_forward_continuous(self):
+    def test_move_forward_requires_explicit_continuous_keyword(self):
         cmd = self.ctrl._parse_command("step three move forward")
-        self.assertEqual(cmd, ("X,2,1,5", "Step 3 move forward continuously", 2, "stepper", 5))
+        self.assertIsNone(cmd)
 
-    def test_move_forward_quickly(self):
-        cmd = self.ctrl._parse_command("step 2 move forward quickly")
+    def test_move_forward_continuous(self):
+        cmd = self.ctrl._parse_command("step 2 move forward continuously quickly")
         self.assertEqual(cmd, ("X,1,1,9", "Step 2 move forward continuously", 1, "stepper", 9))
 
     def test_move_forward_steps(self):
@@ -50,7 +50,7 @@ class ProcessInputTests(unittest.TestCase):
         ctrl._process_input("step 1 move forward 100 steps slowly")
         self.assertEqual(ctrl.stepper_speeds[0], 2)
 
-        ctrl._process_input("step 1 move backward")
+        ctrl._process_input("step 1 move backward continuously")
         self.assertTrue(ctrl.stepper_running[0])
 
         ctrl._process_input("step 1 stop")

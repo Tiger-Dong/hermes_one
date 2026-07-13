@@ -36,12 +36,11 @@ def test_move_steps_signed_encoding():
     c.cleanup()
 
 
-def test_move_continuous_direction_default_and_explicit():
+def test_move_continuous_requires_explicit_keyword():
     c = _ctrl()
-    assert c._parse_command("step 4 move") == (
-        "X,3,1,5", "Step 4 move forward continuously", 3, "stepper", 5
-    )
-    assert c._parse_command("step 4 move backward") == (
+    assert c._parse_command("step 4 move") is None
+    assert c._parse_command("step 4 move backward") is None
+    assert c._parse_command("step 4 move backward continuously") == (
         "X,3,2,5", "Step 4 move backward continuously", 3, "stepper", 5
     )
     c.cleanup()
