@@ -582,7 +582,7 @@ class StepperVoiceController:
         t = re.sub(r"\s+", " ", t)
         return t
 
-    def _parse_step_id(self, text: str) -> Optional[int]:
+    def _parse_stepper_id(self, text: str) -> Optional[int]:
         m = re.search(r"\bstep\s*([0-9]+|one|two|three|four|five|six)\b", text, flags=re.IGNORECASE)
         if not m:
             return None
@@ -595,7 +595,7 @@ class StepperVoiceController:
             return None
         return num - 1
 
-    def _strip_step_prefix(self, text: str) -> str:
+    def _strip_stepper_prefix(self, text: str) -> str:
         return re.sub(
             r"^\s*step\s*(?:[0-9]+|one|two|three|four|five|six)\s*:?\s*",
             "",
@@ -633,11 +633,11 @@ class StepperVoiceController:
         if normalized in {"stop all", "all stop"}:
             return ("F", "stop all steppers", -1, "batch", None)
 
-        device_id = self._parse_step_id(normalized)
+        device_id = self._parse_stepper_id(normalized)
         if device_id is None:
             return None
 
-        body = self._strip_step_prefix(normalized)
+        body = self._strip_stepper_prefix(normalized)
         speed = self._parse_speed(body)
 
         # stop
