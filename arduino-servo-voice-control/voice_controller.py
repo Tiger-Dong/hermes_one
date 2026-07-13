@@ -18,6 +18,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -246,6 +247,17 @@ class StepperVoiceController:
             print(f"⚠️ 日志写入失败: {e}")
 
     def _speak(self, text: str):
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(
+                    ["say", text],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except Exception:
+                pass
         print(f"🔊 {text}")
 
     def _speak_and_log(self, entry: dict, text: str):
