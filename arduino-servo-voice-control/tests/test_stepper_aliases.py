@@ -1,49 +1,74 @@
-import pytest
+#!/usr/bin/env python3
+"""Stable mapping tests for fingerprint-to-slot assignment."""
 
-pytest.skip("legacy pinyin alias parser tests are out of scope", allow_module_level=True)
+from dataclasses import dataclass
 
-from src.llm_parser import LLMCommandParser
-from src.pinyin_utils import StepperCommandMatcher
-
-
-def test_stepper_alias_matches_short_name_confusion():
-    matcher = StepperCommandMatcher(
-        {0: "张飞", 1: "赵云", 2: "前张飞", 5: "右赵云"},
-        {1: ["照云"]},
-    )
-
-    result = matcher.match("照云转到90度")
-
-    assert result == ("T,1,90,5", "赵云转到90度", 1, "stepper", 5)
+from voice_controller import ServoVoiceController
 
 
-def test_stepper_alias_matches_longer_prefixed_name():
-    matcher = StepperCommandMatcher(
-        {0: "张飞", 2: "前张飞", 5: "右赵云"},
-        {2: ["前章飞"], 5: ["右照云"]},
-    )
-
-    result = matcher.match("前章飞顺时针30度")
-
-    assert result == ("U,2,30,5", "前张飞顺时针30度", 2, "stepper", 5)
-
-
-def test_stepper_alias_can_disambiguate_other_prefixed_name():
-    matcher = StepperCommandMatcher(
-        {0: "张飞", 5: "右赵云"},
-        {5: ["右照云", "又赵云"]},
-    )
-
-    result = matcher.match("又赵云停止")
-
-    assert result == ("Z,5,0", "右赵云已停止", 5, "stepper", None)
+@dataclass
+class FakePort:
+    device: str
+    serial_number: str | None = None
+    location: str | None = None
+    vid: int | None = 0x1A86
+    pid: int | None = 0x7523
+    description: str = "USB Serial"
+    manufacturer: str = "Test"
+    product: str = "Board"
+    interface: str = ""
+    hwid: str = ""
 
 
-def test_llm_prompt_includes_aliases_for_fallback_path():
-    parser = LLMCommandParser.__new__(LLMCommandParser)
-    parser.stepper_names = {5: "右赵云"}
-    parser.stepper_aliases = {5: ["右照云", "又赵云"]}
+def _ctrl():
+    return ServoVoiceController(test_mode=True, no_feedback=True)
 
-    prompt = parser._build_system_prompt()
 
-    assert "右照云/又赵云" in prompt
+def test_port_fingerprint_prefers_serial_number():
+    c = _ctrl()
+    p = FakePort(device="/dev/cu.usb1", serial_number="ABC123")
+    assert c._make_port_fingerprint(p) == "sn:ABC123"
+    c.cleanup()
+
+
+def test_port_fingerprint_falls_back_to_vidpid_location():
+    c = _ctrl()
+    p = FakePort(device="/dev/cu.usb2", serial_number=None, location="1-2")
+    fp = c._make_port_fingerprint(p)
+    assert fp.startswith("vidpidloc:")
+    c.cleanup()
+
+
+def test_slot_assignment_is_stable_for_same_fingerprint():
+    c = _ctrl()
+    fp = "sn:BOARD-A"
+
+    slot1 = c._assign_slot_for_port("/dev/cu.usbA", fp)
+    slot2 = c._assign_slot_for_port("/dev/cu.usbA-again", fp)
+
+    assert slot1 == slot2
+    assert c.mapping_data["port_assignments"][fp] == slot1
+    c.cleanup()
+
+
+def test_slot_assignment_allocates_new_slots_in_order():
+    c = _ctrl()
+
+    s0 = c._assign_slot_for_port("/dev/cu.a", "sn:A")
+    s1 = c._assign_slot_for_port("/dev/cu.b", "sn:B")
+    s2 = c._assign_slot_for_port("/dev/cu.c", "sn:C")
+
+    assert (s0, s1, s2) == (0, 1, 2)
+    c.cleanup()
+
+
+def test_over_capacity_reuses_slot_zero_and_keeps_mapping():
+    c = _ctrl()
+    c._assign_slot_for_port("/dev/cu.a", "sn:A")
+    c._assign_slot_for_port("/dev/cu.b", "sn:B")
+    c._assign_slot_for_port("/dev/cu.c", "sn:C")
+
+    s3 = c._assign_slot_for_port("/dev/cu.d", "sn:D")
+    assert s3 == 0
+    assert c.mapping_data["port_assignments"]["sn:D"] == 0
+    c.cleanup()

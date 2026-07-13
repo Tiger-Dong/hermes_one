@@ -1,98 +1,62 @@
-import unittest
-from unittest.mock import MagicMock, patch
-import pytest
+#!/usr/bin/env python3
+"""Parser boundary tests for the English stdin command grammar."""
 
-pytest.skip("legacy LLM parser tests are out of scope for stdin-only controller", allow_module_level=True)
-from src.llm_parser import LLMCommandParser
+from voice_controller import ServoVoiceController
 
 
-class TestLLMCommandParserInit(unittest.TestCase):
-    def test_fallback_when_server_unreachable(self):
-        """MLX server 不可用时标记 unavailable"""
-        parser = LLMCommandParser(base_url="http://localhost:99999/v1")
-        self.assertFalse(parser.available)
-        self.assertIsNone(parser.client)
+def _ctrl():
+    return ServoVoiceController(test_mode=True, no_feedback=True)
 
 
-class TestLLMCommandParserParseJSON(unittest.TestCase):
-    def setUp(self):
-        self.parser = LLMCommandParser.__new__(LLMCommandParser)
-        self.parser.available = True
-
-    def test_parse_single_servo_command(self):
-        json_str = '{"commands":[{"action":"A","device_id":0,"device_type":"servo","value":90,"speed":null,"msg":"一号舵机已转到90度"}]}'
-        results = self.parser._parse_json_response(json_str, "转到90度")
-        self.assertEqual(len(results), 1)
-        self.assertEqual(
-            results[0],
-            ("A,0,90", "一号舵机已转到90度", 0, "servo", None),
-        )
-
-    def test_parse_stepper_stop(self):
-        json_str = '{"commands":[{"action":"Z","device_id":0,"device_type":"stepper","value":0,"speed":null,"msg":"步进已停止"}]}'
-        results = self.parser._parse_json_response(json_str, "步进停止")
-        self.assertEqual(results[0], ("Z,0,0", "步进已停止", 0, "stepper", None))
-
-    def test_parse_batch_home(self):
-        json_str = '{"commands":[{"action":"D","device_id":-1,"device_type":"batch","value":0,"speed":null,"msg":"所有设备已归零"}]}'
-        results = self.parser._parse_json_response(json_str, "全部归零")
-        self.assertEqual(
-            results[0], ("D,0", "所有设备已归零", -1, "batch", None)
-        )
-
-    def test_parse_multiple_commands(self):
-        json_str = '{"commands":[{"action":"A","device_id":0,"device_type":"servo","value":90,"speed":null,"msg":"一号舵机已转到90度"},{"action":"X","device_id":0,"device_type":"stepper","value":1,"speed":5,"msg":"一号步进开始正转"}]}'
-        results = self.parser._parse_json_response(
-            json_str, "一号舵机90度，一号步进正转"
-        )
-        self.assertEqual(len(results), 2)
-
-    def test_invalid_json_returns_none(self):
-        results = self.parser._parse_json_response("not json", "test")
-        self.assertIsNone(results)
-
-    def test_empty_commands_returns_none(self):
-        json_str = '{"commands":[]}'
-        results = self.parser._parse_json_response(json_str, "test")
-        self.assertIsNone(results)
-
-    def test_markdown_code_fence_stripped(self):
-        """LLM 返回带 markdown code fence 时正确解析"""
-        content = "```json\n{\"commands\":[{\"action\":\"A\",\"device_id\":0,\"device_type\":\"servo\",\"value\":45,\"speed\":null,\"msg\":\"已转到45度\"}]}\n```"
-        results = self.parser._parse_json_response(content, "转到45度")
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0][0], "A,0,45")
+def test_normalize_text_and_prefix_strip():
+    c = _ctrl()
+    assert c._normalize_text("  Step Two:  Move Forward  ") == "step two: move forward"
+    assert c._strip_step_prefix("step two: move forward") == "move forward"
+    c.cleanup()
 
 
-class TestBuildSerialCommand(unittest.TestCase):
-    def setUp(self):
-        self.parser = LLMCommandParser.__new__(LLMCommandParser)
-
-    def test_servo_abs(self):
-        self.assertEqual(
-            self.parser._build_serial_command("A", 0, "servo", 90, None), "A,0,90"
-        )
-
-    def test_stepper_stop(self):
-        self.assertEqual(
-            self.parser._build_serial_command("Z", 0, "stepper", 0, None), "Z,0,0"
-        )
-
-    def test_stepper_continuous(self):
-        self.assertEqual(
-            self.parser._build_serial_command("X", 0, "stepper", 1, 8), "X,0,1,8"
-        )
-
-    def test_batch_home(self):
-        self.assertEqual(
-            self.parser._build_serial_command("D", -1, "batch", 0, None), "D,0"
-        )
-
-    def test_batch_query(self):
-        self.assertEqual(
-            self.parser._build_serial_command("E", -1, "batch", 0, None), "E"
-        )
+def test_parse_step_id_supports_words_and_numbers():
+    c = _ctrl()
+    assert c._parse_step_id("step 1 rotate 10 degrees") == 0
+    assert c._parse_step_id("step six move") == 5
+    assert c._parse_step_id("step seven move") is None
+    c.cleanup()
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_parse_speed_words():
+    c = _ctrl()
+    assert c._parse_speed("move slowly") == 2
+    assert c._parse_speed("move quickly") == 9
+    assert c._parse_speed("move forward") == 5
+    c.cleanup()
+
+
+def test_rotate_requires_degrees_keyword():
+    c = _ctrl()
+    assert c._parse_command("step 1 rotate 20") is None
+    assert c._parse_command("step 1 rotate clockwise") is None
+    assert c._parse_command("step 1 rotate clockwise 20 degrees") == (
+        "U,0,20,5", "Step 1 rotate clockwise 20 degrees", 0, "stepper", 5
+    )
+    c.cleanup()
+
+
+def test_move_steps_and_continuous_defaults():
+    c = _ctrl()
+    assert c._parse_command("step 3 move 200 steps") == (
+        "Y,2,200,5", "Step 3 move forward 200 steps", 2, "stepper", 5
+    )
+    assert c._parse_command("step 3 move backward") == (
+        "X,2,2,5", "Step 3 move backward continuously", 2, "stepper", 5
+    )
+    assert c._parse_command("step 3 move") == (
+        "X,2,1,5", "Step 3 move forward continuously", 2, "stepper", 5
+    )
+    c.cleanup()
+
+
+def test_case_insensitive_and_thousand_separator():
+    c = _ctrl()
+    cmd = c._parse_command("StEp 4: MoVe Backward 1,000 StEpS Quickly")
+    assert cmd == ("Y,3,-1000,9", "Step 4 move backward 1000 steps", 3, "stepper", 9)
+    c.cleanup()
