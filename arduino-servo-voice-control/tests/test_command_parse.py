@@ -43,6 +43,9 @@ def test_move_commands_with_and_without_steps():
 
 def test_move_degrees_and_counterclockwise_variants():
     c = _ctrl()
+    assert c._parse_command("step two move back 50 degrees") == (
+        "V,1,50,5", "Step 2 move backward 50 degrees", 1, "stepper", 5
+    )
     assert c._parse_command("step two move backward 50 degrees") == (
         "V,1,50,5", "Step 2 move backward 50 degrees", 1, "stepper", 5
     )

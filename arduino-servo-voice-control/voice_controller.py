@@ -115,7 +115,7 @@ class StepperVoiceController:
         flags=re.IGNORECASE,
     )
     REVERSE_DIRECTION_PATTERN = re.compile(
-        r"\b(?:backward|backwards|counter\s*-?\s*clockwise|counterclockwise|ccw)\b",
+        r"\b(?:back|backward|backwards|counter\s*-?\s*clockwise|counterclockwise|ccw)\b",
         flags=re.IGNORECASE,
     )
     CONTINUOUS_MOVE_PATTERN = re.compile(
