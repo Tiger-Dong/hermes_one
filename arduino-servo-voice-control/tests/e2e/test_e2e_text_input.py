@@ -94,3 +94,20 @@ def test_invalid_command_keeps_state_stable():
 
     assert len(statuses) >= 2, stdout
     assert statuses[-1]["stepper_angles"]["0"] == 20
+
+
+def test_chinese_commands_execute_through_stdio_pipeline():
+    statuses, stdout = _run_e2e(
+        [
+            "全部归零",
+            "右照云顺时针旋转三十度",
+            "正转",
+            "停止",
+        ]
+    )
+
+    assert len(statuses) >= 4, stdout
+    assert statuses[0]["stepper_angles"]["0"] == 0
+    assert statuses[1]["stepper_angles"]["5"] == 30
+    assert statuses[2]["stepper_running"]["0"] is True
+    assert statuses[3]["stepper_running"]["0"] is False

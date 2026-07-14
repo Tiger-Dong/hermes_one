@@ -28,6 +28,11 @@ from typing import Optional
 import serial
 import serial.tools.list_ports
 
+try:
+    from src.pinyin_utils import StepperCommandMatcher
+except Exception:
+    StepperCommandMatcher = None
+
 
 class StepperVoiceController:
     BAUDRATE = 115200
@@ -123,6 +128,25 @@ class StepperVoiceController:
         flags=re.IGNORECASE,
     )
     PARSE_FAILURE_MESSAGE = "Unable to understand your command. Please try again."
+    PARSE_FAILURE_MESSAGE_ZH = "无法理解你的指令，请重试。"
+
+    STEPPER_NAMES = {
+        0: "张飞",
+        1: "赵云",
+        2: "前张飞",
+        3: "前赵云",
+        4: "右张飞",
+        5: "右赵云",
+    }
+
+    STEPPER_ALIASES = {
+        0: ["粗调"],
+        1: ["细调", "照云"],
+        2: ["前粗调", "前一号"],
+        3: ["前细调", "前二号", "前照云"],
+        4: ["右粗调", "右一号"],
+        5: ["右细调", "右二号", "右照云"],
+    }
 
     def __init__(
         self,
@@ -149,6 +173,7 @@ class StepperVoiceController:
         self.stepper_angles = {i: 0 for i in range(self.MAX_STEPPERS)}
         self.stepper_speeds = {i: 5 for i in range(self.MAX_STEPPERS)}
         self.stepper_running = {i: False for i in range(self.MAX_STEPPERS)}
+        self.chinese_matcher = self._build_chinese_matcher()
 
         self.mapping_file = Path("config") / "stepper_mapping.json"
         self.mapping_data = self._load_mapping_file()
@@ -175,6 +200,14 @@ class StepperVoiceController:
     def _signal_handler(self, signum, frame):
         del signum, frame
         self.running = False
+
+    def _build_chinese_matcher(self) -> Optional[StepperCommandMatcher]:
+        if StepperCommandMatcher is None:
+            return None
+        try:
+            return StepperCommandMatcher(dict(self.STEPPER_NAMES), dict(self.STEPPER_ALIASES))
+        except Exception:
+            return None
 
     # ---- mapping persistence ----
 
@@ -295,6 +328,14 @@ class StepperVoiceController:
         print(f"🔊 {text}")
         if sys.platform == "darwin":
             try:
+                result = subprocess.run(
+                    self._say_command_for_text(text),
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if result.returncode == 0:
+                    return
                 subprocess.run(
                     ["say", text],
                     check=False,
@@ -304,6 +345,22 @@ class StepperVoiceController:
                 return
             except Exception:
                 pass
+
+    def _contains_cjk(self, text: str) -> bool:
+        return bool(re.search(r"[\u4e00-\u9fff]", text))
+
+    def _say_command_for_text(self, text: str) -> list[str]:
+        command = ["say"]
+        if self._contains_cjk(text):
+            voice = os.getenv("MACOS_TTS_VOICE_ZH", "Tingting").strip()
+        else:
+            voice = os.getenv("MACOS_TTS_VOICE_EN", "").strip()
+
+        if voice:
+            command.extend(["-v", voice])
+
+        command.append(text)
+        return command
 
     def _speak_and_log(self, entry: dict, text: str):
         entry["tts_messages"].append(text)
@@ -640,7 +697,11 @@ class StepperVoiceController:
         return t
 
     def _parse_stepper_id(self, text: str) -> Optional[int]:
-        m = re.search(r"\bstep\s*([0-9]+|one|two|three|four|five|six)\b", text, flags=re.IGNORECASE)
+        m = re.search(
+            r"\bstep(?:per)?\s*([0-9]+|one|two|three|four|five|six)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
         if not m:
             return None
         token = m.group(1).lower()
@@ -654,7 +715,7 @@ class StepperVoiceController:
 
     def _strip_stepper_prefix(self, text: str) -> str:
         return re.sub(
-            r"^\s*step\s*(?:[0-9]+|one|two|three|four|five|six)\s*:?\s*",
+            r"^\s*step(?:per)?\s*(?:[0-9]+|one|two|three|four|five|six)\s*:?\s*",
             "",
             text,
             flags=re.IGNORECASE,
@@ -738,6 +799,15 @@ class StepperVoiceController:
             return "forward"
         return default
 
+    def _parse_chinese_command(self, text: str) -> Optional[tuple]:
+        if self.chinese_matcher is None:
+            return None
+        if not re.search(r"[\u4e00-\u9fff]", text):
+            return None
+        if re.search(r"舵机|servo", text, flags=re.IGNORECASE):
+            return None
+        return self.chinese_matcher.match(text)
+
     def _parse_command(self, text: str) -> Optional[tuple]:
         """Return (cmd, desc, device_id, device_type, speed)."""
         raw = text.strip()
@@ -758,7 +828,7 @@ class StepperVoiceController:
 
         device_id = self._parse_stepper_id(normalized)
         if device_id is None:
-            return None
+            return self._parse_chinese_command(raw)
 
         body = self._strip_stepper_prefix(normalized)
         speed = self._parse_speed(body)
@@ -767,32 +837,35 @@ class StepperVoiceController:
         if re.search(r"\bstop\b", body):
             return (f"Z,{device_id},0", f"Step {device_id + 1} stopped", device_id, "stepper", None)
 
-        # rotate [clockwise|counterclockwise] [N] degrees
-        if re.search(r"\brotate\b", body):
+        is_rotate = bool(re.search(r"\brotate\b", body))
+        is_turn = bool(re.search(r"\bturn\b", body))
+
+        # rotate/turn [clockwise|counterclockwise] [N] degrees
+        if is_rotate or is_turn:
             direction = self._parse_direction(body, default="forward")
 
             degrees = self._extract_quantity_before_unit(body, {"degree", "degrees"})
-            if degrees is None:
+            if degrees is None and is_rotate:
                 return None
-
-            if direction == "forward":
+            if degrees is not None:
+                if direction == "forward":
+                    return (
+                        f"U,{device_id},{degrees},{speed}",
+                        f"Step {device_id + 1} rotate clockwise {degrees} degrees",
+                        device_id,
+                        "stepper",
+                        speed,
+                    )
                 return (
-                    f"U,{device_id},{degrees},{speed}",
-                    f"Step {device_id + 1} rotate clockwise {degrees} degrees",
+                    f"V,{device_id},{degrees},{speed}",
+                    f"Step {device_id + 1} rotate counterclockwise {degrees} degrees",
                     device_id,
                     "stepper",
                     speed,
                 )
-            return (
-                f"V,{device_id},{degrees},{speed}",
-                f"Step {device_id + 1} rotate counterclockwise {degrees} degrees",
-                device_id,
-                "stepper",
-                speed,
-            )
 
-        # move [forward|backward|clockwise|counterclockwise] [N steps|N degrees]
-        if re.search(r"\bmove\b", body):
+        # move/turn [forward|backward|clockwise|counterclockwise] [N steps|N degrees]
+        if re.search(r"\b(?:move|turn)\b", body):
             direction = self._parse_direction(body, default="forward")
 
             degrees = self._extract_quantity_before_unit(body, {"degree", "degrees"})
@@ -832,7 +905,7 @@ class StepperVoiceController:
                 speed,
             )
 
-        return None
+        return self._parse_chinese_command(raw)
 
     # ---- execution ----
 
@@ -857,6 +930,35 @@ class StepperVoiceController:
         elif action == "Y":
             self.stepper_running[device_id] = False
 
+    def _update_matcher_state(self, device_id: int, cmd_str: str):
+        if self.chinese_matcher is None or device_id < 0:
+            return
+
+        parts = cmd_str.split(",")
+        action = parts[0]
+
+        if action == "C" and len(parts) >= 3 and parts[2].lstrip("-").isdigit():
+            self.chinese_matcher.current_speeds[device_id] = max(1, min(10, int(parts[2])))
+            return
+
+        if len(parts) >= 4 and parts[3].lstrip("-").isdigit():
+            self.chinese_matcher.current_speeds[device_id] = max(1, min(10, int(parts[3])))
+
+        if action in {"T", "U"}:
+            self.chinese_matcher.current_dirs[device_id] = 1
+        elif action == "V":
+            self.chinese_matcher.current_dirs[device_id] = 2
+        elif action == "X" and len(parts) >= 3 and parts[2].isdigit():
+            direction = int(parts[2])
+            if direction in (1, 2):
+                self.chinese_matcher.current_dirs[device_id] = direction
+        elif action == "Y" and len(parts) >= 3 and parts[2].lstrip("-").isdigit():
+            signed_steps = int(parts[2])
+            if signed_steps > 0:
+                self.chinese_matcher.current_dirs[device_id] = 1
+            elif signed_steps < 0:
+                self.chinese_matcher.current_dirs[device_id] = 2
+
     def _execute_batch_command(self, cmd_str: str, msg: str, entry: dict):
         entry["arduino_sent"] = cmd_str
         result = self._send_batch_command(cmd_str)
@@ -877,6 +979,7 @@ class StepperVoiceController:
 
         self.stepper_angles[device_id] = new_angle
         self._update_running_state(device_id, cmd_str)
+        self._update_matcher_state(device_id, cmd_str)
         entry["arduino_success"] = True
         entry["arduino_response"] = f"OKS,{device_id},{new_angle}"
         self._speak_and_log(entry, msg)
@@ -895,7 +998,8 @@ class StepperVoiceController:
 
     def _process_input(self, text: str):
         entry = self._new_log_entry(text)
-        self._speak_and_log(entry, f"received command: {text}")
+        received_message = f"收到指令：{text}" if self._contains_cjk(text) else f"received command: {text}"
+        self._speak_and_log(entry, received_message)
 
         entry["parse_start_time"] = time.time()
         cmd = self._parse_command(text)
@@ -905,8 +1009,9 @@ class StepperVoiceController:
         if not cmd:
             entry["parse_success"] = False
             entry["parse_error"] = "unable to parse command"
-            self._speak_and_log(entry, self.PARSE_FAILURE_MESSAGE)
-            print(self.PARSE_FAILURE_MESSAGE, flush=True)
+            failure_message = self.PARSE_FAILURE_MESSAGE_ZH if self._contains_cjk(text) else self.PARSE_FAILURE_MESSAGE
+            self._speak_and_log(entry, failure_message)
+            print(failure_message, flush=True)
             self._write_log(entry)
             return
 

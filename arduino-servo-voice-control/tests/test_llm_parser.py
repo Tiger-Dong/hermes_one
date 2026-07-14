@@ -12,6 +12,7 @@ def test_normalize_text_and_prefix_strip():
     c = _ctrl()
     assert c._normalize_text("  Step Two:  Move Forward  ") == "step two: move forward"
     assert c._strip_stepper_prefix("step two: move forward") == "move forward"
+    assert c._strip_stepper_prefix("stepper two: move forward") == "move forward"
     c.cleanup()
 
 
@@ -19,6 +20,7 @@ def test_parse_step_id_supports_words_and_numbers():
     c = _ctrl()
     assert c._parse_stepper_id("step 1 rotate 10 degrees") == 0
     assert c._parse_stepper_id("step six move") == 5
+    assert c._parse_stepper_id("stepper six move") == 5
     assert c._parse_stepper_id("step seven move") is None
     c.cleanup()
 

@@ -98,3 +98,20 @@ def test_missing_continuous_keyword_is_parse_failure():
     assert ctrl.log_entries[-1]["tts_messages"][-1] == "Unable to understand your command. Please try again."
     assert "Unable to understand your command. Please try again." in output.getvalue()
     ctrl.cleanup()
+
+
+def test_chinese_input_logs_chinese_feedback_and_rejects_servo_phrase():
+    ctrl = MockController()
+
+    ctrl._process_input("第一电机旋转三度")
+    assert ctrl.log_entries[-1]["tts_messages"][0] == "收到指令：第一电机旋转三度"
+    assert ctrl.log_entries[-1]["parsed_command"] == "U,0,3,5"
+
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        ctrl._process_input("舵机三，逆时针旋转三度。")
+
+    assert ctrl.log_entries[-1]["parse_success"] is False
+    assert ctrl.log_entries[-1]["tts_messages"][-1] == "无法理解你的指令，请重试。"
+    assert "无法理解你的指令，请重试。" in output.getvalue()
+    ctrl.cleanup()

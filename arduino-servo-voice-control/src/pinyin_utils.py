@@ -127,6 +127,20 @@ def _best_window_match(
     return best
 
 
+def _exact_window_match(text_tokens: list[str], keyword_pinyin: str) -> Optional[tuple[int, int, float]]:
+    """在 token 序列上寻找与 keyword 完全一致的窗口。"""
+    kw_tokens = [t for t in keyword_pinyin.split() if t]
+    if not kw_tokens or not text_tokens:
+        return None
+
+    k = len(kw_tokens)
+    for i in range(len(text_tokens) - k + 1):
+        if text_tokens[i : i + k] == kw_tokens:
+            return (i, i + k - 1, 1.0)
+
+    return None
+
+
 def extract_number(text_pinyin: str, default: int = 0) -> int:
     """从拼音文本中提取第一个数字。
 
@@ -302,20 +316,53 @@ class StepperCommandMatcher:
             aliases = self.stepper_aliases.get(dev_id, [])
             self._alias_pinyins[dev_id] = [to_pinyin(alias) for alias in aliases]
 
-        # 也包含默认编号呼称的拼音
+        # 也包含默认编号呼称和常见“第X电机”口语化叫法
         default_id_names = ["一号", "二号", "三号", "四号", "五号", "六号"]
+        default_cardinals = ["一", "二", "三", "四", "五", "六"]
+        default_ordinals = ["第一", "第二", "第三", "第四", "第五", "第六"]
+        default_digits = ["1", "2", "3", "4", "5", "6"]
         self._id_pinyins = {}
         for dev_id in self.stepper_ids:
-            label = default_id_names[dev_id] if dev_id < len(default_id_names) else f"{dev_id + 1}号"
-            self._id_pinyins[dev_id] = to_pinyin(label)
+            if dev_id < len(default_id_names):
+                variants = [
+                    default_id_names[dev_id],
+                    f"电机{default_cardinals[dev_id]}",
+                    f"{default_cardinals[dev_id]}电机",
+                    f"{default_id_names[dev_id]}电机",
+                    f"电机{default_id_names[dev_id]}",
+                    f"电机{default_ordinals[dev_id]}",
+                    f"电机{default_digits[dev_id]}",
+                    default_ordinals[dev_id],
+                    f"{default_ordinals[dev_id]}电机",
+                    f"第{default_digits[dev_id]}电机",
+                    f"{default_digits[dev_id]}号电机",
+                    f"电机{default_digits[dev_id]}",
+                ]
+            else:
+                number = str(dev_id + 1)
+                variants = [
+                    f"{number}号",
+                    f"{number}号电机",
+                    f"电机{number}",
+                    f"第{number}电机",
+                ]
+
+            unique_variants = []
+            seen_variants = set()
+            for variant in variants:
+                pinyin_variant = to_pinyin(variant)
+                if pinyin_variant and pinyin_variant not in seen_variants:
+                    unique_variants.append(pinyin_variant)
+                    seen_variants.add(pinyin_variant)
+            self._id_pinyins[dev_id] = unique_variants
 
         # 各设备的当前速度和方向（由 voice_controller 更新）
         self.current_speeds = {dev_id: 5 for dev_id in self.stepper_ids}
         self.current_dirs = {dev_id: 1 for dev_id in self.stepper_ids}  # 1=CW, 2=CCW
 
-    def _find_device_window(self, text_tokens: list[str]) -> tuple[int, Optional[tuple[int, int]]]:
+    def _find_device_window(self, text_tokens: list[str]) -> tuple[Optional[int], Optional[tuple[int, int]]]:
         """定位设备提及窗口，返回 (device_id, window)。"""
-        best_id = 0
+        best_id: Optional[int] = None
         best_window = None
         best_score = 0.0
         best_kw_len = 0
@@ -338,15 +385,36 @@ class StepperCommandMatcher:
             for alias_py in self._alias_pinyins.get(dev_id, []):
                 update_best(dev_id, _best_window_match(text_tokens, alias_py, threshold=0.8))
 
-        # 编号称呼作为补充
-        for dev_id, id_py in self._id_pinyins.items():
-            hit = _best_window_match(text_tokens, id_py, threshold=0.8)
-            if hit and hit[2] > best_score:
-                best_score = hit[2]
-                best_id = dev_id
-                best_window = (hit[0], hit[1])
+        # 编号称呼作为补充。这里不做模糊匹配，避免把“右号电机”之类噪声错判成具体编号。
+        for dev_id, id_pinyins in self._id_pinyins.items():
+            for id_py in id_pinyins:
+                hit = _exact_window_match(text_tokens, id_py)
+                if hit and hit[2] > best_score:
+                    best_score = hit[2]
+                    best_id = dev_id
+                    best_window = (hit[0], hit[1])
 
         return best_id, best_window
+
+    def _looks_like_device_reference(self, text_tokens: list[str]) -> bool:
+        """判断文本是否明显在尝试指定某个设备。"""
+        text_py = " ".join(text_tokens)
+
+        if "dian ji" in text_py:
+            return True
+
+        device_hint_tokens = {
+            "hao",
+            "di",
+            "qian",
+            "you",
+            "zuo",
+            "zhang",
+            "zhao",
+            "cu",
+            "xi",
+        }
+        return any(token in device_hint_tokens for token in text_tokens)
 
     def _find_action_window(self, text_tokens: list[str]) -> Optional[tuple[tuple, tuple[int, int]]]:
         """定位动作窗口，返回 ((pattern_tuple), (start, end))。"""
@@ -450,24 +518,28 @@ class StepperCommandMatcher:
                     best_id = dev_id
 
         # 检查编号称呼
-        for dev_id, id_py in self._id_pinyins.items():
-            if fuzzy_contains(text_pinyin, id_py, threshold=0.85):
-                return dev_id
-            sim = pinyin_similarity(text_pinyin, id_py)
-            if sim > best_sim and sim > 0.5:
-                best_sim = sim
-                best_id = dev_id
+        for dev_id, id_pinyins in self._id_pinyins.items():
+            for id_py in id_pinyins:
+                if fuzzy_contains(text_pinyin, id_py, threshold=0.85):
+                    return dev_id
+                sim = pinyin_similarity(text_pinyin, id_py)
+                if sim > best_sim and sim > 0.5:
+                    best_sim = sim
+                    best_id = dev_id
 
         return best_id
 
     # 速度关键词
     SPEED_KEYWORDS = {
-        "man": 2,
         "man su": 2,
-        "zhong": 10,
-        "zhong su": 10,
-        "kuai": 20,
-        "kuai su": 20,
+        "zhong su": 5,
+        "kuai su": 8,
+    }
+
+    SINGLE_SPEED_KEYWORDS = {
+        "man": 2,
+        "zhong": 5,
+        "kuai": 8,
     }
 
     def _extract_speed(self, text_pinyin: str) -> Optional[int]:
@@ -475,6 +547,12 @@ class StepperCommandMatcher:
         for kw_py, speed in self.SPEED_KEYWORDS.items():
             if fuzzy_contains(text_pinyin, kw_py, threshold=0.85):
                 return speed
+
+        tokens = [t for t in text_pinyin.split() if t]
+        if len(tokens) <= 2:
+            for kw_py, speed in self.SINGLE_SPEED_KEYWORDS.items():
+                if kw_py in tokens:
+                    return speed
         return None
 
     def match(self, text: str) -> Optional[tuple]:
@@ -498,6 +576,10 @@ class StepperCommandMatcher:
 
         # 2. 提取设备窗口/ID
         device_id, device_window = self._find_device_window(py_tokens)
+        if device_id is None:
+            if self._looks_like_device_reference(py_tokens):
+                return None
+            device_id = 0
         device_name = self.stepper_names.get(device_id, f"步进{device_id}")
 
         # 3. 匹配动作窗口
@@ -560,6 +642,8 @@ class StepperCommandMatcher:
             cmd_str = f"{action},{device_id},0"
             desc = f"{device_name}归零" if action == "W" else f"{device_name}已停止"
         elif needs_angle:
+            if action in ("U", "V") and angle <= 0:
+                angle = 10
             cmd_str = f"{action},{device_id},{angle},{speed}"
             unit_suffix = "步" if angle_unit == "step" else "度"
             action_desc = {
