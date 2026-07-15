@@ -9,6 +9,10 @@
 - 程序默认自动探测最多 `3` 块 Arduino 面板；每块面板控制 `2` 个步进，共最多 `6` 个步进，可通过 `--boards` 或 `ARDUINO_BOARD_COUNT` 限制使用数量。
 - 指令解析流程为双通道：优先英文规则解析（忽略大小写），未命中时回退到中文/拼音归一化解析。
 - 默认速度已与 `normal` 动态对齐：`slow=3`、`normal=default=8`、`fast=16`，主控、测试和固件保持一致。
+- 英文速度短句已兼容 `step five faster`、`step five: move faster`、`step five. fast` 等写法；未带设备名的 `fast` / `slow` 仍会拒绝。
+- 中文回执已统一为明确编号格式，例如 `电机5逆时针150度`、`电机1归零`，不再附带括号别名。
+- 同一块 Arduino 上挂两路步进时，主控会在发新命令前清理延迟回包，并校验 `OKS,id,angle` 的本地电机 ID，避免 Step 5/6 或 Step 3/4 串包误判。
+- 长动作（如 `100~300` 度相对旋转）已放宽串口等待时间；空回包和 `ERR,...` 不再被当作成功角度。
 - 文件批处理模式执行结束后会输出统计并生成 JSON 报告到 `logs/`。
 - 新增英文命令回归测试（flow + e2e + parse 矩阵）。
 
@@ -123,6 +127,8 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 - 数值支持阿拉伯数字与英文数字词（如 `15` / `fifteen`，`50` / `fifty`）
 - 速度：`quickly`(16) / `slowly`(3)，`normal`(8)，缺省速度与 `normal` 一致，都是 8
 - 运行中调速：`slow` / `slower`(3)，`normal`(8)，`fast` / `faster`(16)
+- 速度短句支持 `step five faster`、`step five: move faster`、`step five. fast`
+- 设备名前缀不能省略；例如单独输入 `fast`、`rotate counter clockwise fifty degree` 会被拒绝
 
 示例：
 - `step 1 rotate clockwise 20 degrees`
@@ -137,6 +143,8 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 - `step 2 move backward continuously`
 - `step 2 move forward continuously quickly`
 - `step three fast`
+- `step five: move faster`
+- `step five. fast`
 - `step 2 stop`
 
 ## 中文命令格式（已恢复）
@@ -153,6 +161,12 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 - `粗调快速`
 - `一号顺时针`
 - `全部归零` / `汇报状态` / `所有停止`
+
+当前中文回执示例：
+
+- `电机5顺时针150度`
+- `电机5逆时针150度`
+- `电机1归零`
 
 命名补充：
 
@@ -184,6 +198,18 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 - `ALL,S0:a,S1:b` - 单块面板上的所有步进状态（Python 端会汇总多板结果）
 - `ERR,XX` - 错误码
 - `READY` - Arduino 初始化完成
+
+说明：
+
+- 对于角度/步数运动命令，Python 端会按当前角度估算合理结果；若回包角度明显不合理，会立即做一次 `E` 同步复核。
+- 若同板另一电机有延迟回包，主控会先吸收该旧回包并更新缓存，不会把它误判为当前命令结果。
+
+## 故障排查
+
+- 如果出现 `设备 X 回包角度异常: 预期约 ...`，优先检查该板上的前一条长动作是否刚结束；当前版本已自动清理大多数延迟回包，但持续复现通常说明该板串口或该路电机通道仍不稳定。
+- 如果看到 `execution failed` 且日志中的 `arduino_response` 为 `null`，通常表示该板在等待时间内没有给出有效 `OKS/ALL` 回包。
+- 如果 `Step 5/6` 或 `Step 3/4` 偶发互相干扰，先确认它们是否共用同一块 Arduino；当前版本已按本地电机 ID 过滤同板旧回包。
+- 如果主控提示执行成功但物理不转，说明串口链路已通，下一步应检查对应 ULN2003 驱动板、电机线序、供电和该板固件通道。
 
 ## 稳定映射
 

@@ -43,7 +43,7 @@ class StepperVoiceController:
     STEPPER_COUNT = MAX_STEPPERS
 
     SERIAL_READ_SLICE = 0.2
-    SERIAL_RESPONSE_MARGIN = 1.0
+    SERIAL_RESPONSE_MARGIN = 4.0
     SERIAL_RESPONSE_MIN_TIMEOUT = 2.0
     STEPS_PER_REV = 4096
 
@@ -448,7 +448,39 @@ class StepperVoiceController:
                 pass
             return None, f"{port_device}: {exc}"
 
-    def _read_command_response(self, conn: serial.Serial, board_slot: int, timeout_seconds: float) -> str:
+    def _apply_board_ok_response(self, resp: str, board_slot: int) -> Optional[tuple[int, int]]:
+        parts = resp.split(",")
+        if len(parts) < 3 or not parts[1].isdigit() or not parts[2].lstrip("-").isdigit():
+            return None
+        local_id = int(parts[1])
+        angle = int(parts[2])
+        global_id = self._global_device_id(board_slot, local_id)
+        if 0 <= global_id < self.MAX_STEPPERS:
+            self.stepper_angles[global_id] = angle
+        return local_id, angle
+
+    def _drain_pending_responses(self, conn: serial.Serial, board_slot: int):
+        old_timeout = conn.timeout
+        conn.timeout = 0.05
+        try:
+            while True:
+                resp = conn.readline().decode(errors="ignore").strip()
+                if not resp:
+                    break
+                if resp.startswith("ALL,"):
+                    self._parse_all_response(resp, board_slot)
+                elif resp.startswith(("OKS,", "OK,")):
+                    self._apply_board_ok_response(resp, board_slot)
+        finally:
+            conn.timeout = old_timeout
+
+    def _read_command_response(
+        self,
+        conn: serial.Serial,
+        board_slot: int,
+        timeout_seconds: float,
+        expected_local_id: Optional[int] = None,
+    ) -> str:
         deadline = time.time() + timeout_seconds
         old_timeout = conn.timeout
         conn.timeout = min(self.SERIAL_READ_SLICE, timeout_seconds)
@@ -456,6 +488,17 @@ class StepperVoiceController:
             while time.time() < deadline:
                 resp = conn.readline().decode(errors="ignore").strip()
                 if not resp:
+                    continue
+                if resp.startswith("ALL,"):
+                    return resp
+                if resp.startswith("ERR,"):
+                    return resp
+                if resp.startswith(("OKS,", "OK,")):
+                    ok_result = self._apply_board_ok_response(resp, board_slot)
+                    if expected_local_id is None:
+                        return resp
+                    if ok_result is not None and ok_result[0] == expected_local_id:
+                        return resp
                     continue
                 if resp.startswith(("OKS,", "OK,", "ERR,", "ALL,")):
                     return resp
@@ -564,12 +607,12 @@ class StepperVoiceController:
         parts = cmd.split(",")
         action = parts[0] if parts else ""
         speed = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else self.DEFAULT_SPEED
-        speed = max(1, min(10, speed))
+        speed = max(1, min(16, speed))
 
         if action not in {"T", "U", "V", "W", "Y"}:
             return self.SERIAL_RESPONSE_MIN_TIMEOUT
 
-        delay_ms = 20 + (speed - 1) * (2 - 20) / 9
+        delay_ms = 20 + (speed - 1) * (2 - 20) / 15.0
         if action == "Y" and len(parts) >= 3 and parts[2].isdigit():
             steps = abs(int(parts[2]))
             move_seconds = steps * delay_ms / 1000.0
@@ -624,9 +667,70 @@ class StepperVoiceController:
             return self.stepper_angles.get(device_id, 0)
 
         if resp.startswith("ERR,") or resp == "":
-            return self.stepper_angles.get(device_id, 0)
+            return None
 
-        return self.stepper_angles.get(device_id, 0)
+        return None
+
+    def _angle_distance(self, actual: int, expected: int) -> int:
+        diff = (actual - expected + 540) % 360 - 180
+        return abs(diff)
+
+    def _expected_angle_after_command(self, cmd: str, device_id: int, starting_angle: int) -> Optional[int]:
+        parts = cmd.split(",")
+        action = parts[0] if parts else ""
+        value = int(parts[2]) if len(parts) >= 3 and parts[2].lstrip("-").isdigit() else 0
+
+        if action == "T":
+            return value % 360
+        if action == "U":
+            return (starting_angle + value) % 360
+        if action == "V":
+            return (starting_angle - value) % 360
+        if action == "W":
+            return 0
+        if action == "Y":
+            return (starting_angle + (value * 360 // self.STEPS_PER_REV)) % 360
+        return None
+
+    def _resync_device_angle(self, conn: serial.Serial, board_slot: int, device_id: int) -> Optional[int]:
+        try:
+            conn.write(b"E\n")
+            resp = self._read_command_response(conn, board_slot, self.SERIAL_RESPONSE_MIN_TIMEOUT + 1.0)
+            if not resp.startswith("ALL,"):
+                return None
+            self._parse_all_response(resp, board_slot)
+            return self.stepper_angles.get(device_id)
+        except Exception:
+            return None
+
+    def _validate_motion_result(
+        self,
+        conn: serial.Serial,
+        board_slot: int,
+        cmd: str,
+        device_id: int,
+        starting_angle: int,
+        returned_angle: Optional[int],
+    ) -> Optional[int]:
+        if returned_angle is None:
+            return None
+
+        expected_angle = self._expected_angle_after_command(cmd, device_id, starting_angle)
+        if expected_angle is None:
+            return returned_angle
+
+        if self._angle_distance(returned_angle, expected_angle) <= 5:
+            return returned_angle
+
+        synced_angle = self._resync_device_angle(conn, board_slot, device_id)
+        if synced_angle is not None and self._angle_distance(synced_angle, expected_angle) <= 5:
+            return synced_angle
+
+        print(
+            f"⚠️ 设备 {device_id} 回包角度异常: 预期约 {expected_angle}°, "
+            f"收到 {returned_angle}°, 同步后 {synced_angle if synced_angle is not None else '无响应'}"
+        )
+        return None
 
     def _send_command(self, cmd: str, device_id: int = 0) -> Optional[int]:
         if not self._is_device_available(device_id):
@@ -675,10 +779,18 @@ class StepperVoiceController:
                 return None
 
         try:
+            starting_angle = self.stepper_angles.get(device_id, 0)
+            self._drain_pending_responses(conn, board_slot)
             board_cmd = self._rewrite_command_for_board(cmd, device_id)
             conn.write((board_cmd + "\n").encode())
-            resp = self._read_command_response(conn, board_slot, self._estimate_serial_timeout(cmd, device_id))
-            return self._parse_response(resp, device_id, board_slot)
+            resp = self._read_command_response(
+                conn,
+                board_slot,
+                self._estimate_serial_timeout(cmd, device_id),
+                expected_local_id=self._local_device_id(device_id),
+            )
+            returned_angle = self._parse_response(resp, device_id, board_slot)
+            return self._validate_motion_result(conn, board_slot, cmd, device_id, starting_angle, returned_angle)
         except Exception as e:
             print(f"❌ 通信失败: {e}")
             self.serial_conns.pop(board_slot, None)

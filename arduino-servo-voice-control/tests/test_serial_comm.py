@@ -5,12 +5,19 @@ from voice_controller import ServoVoiceController
 
 
 class FakeSerialConn:
-    def __init__(self):
+    def __init__(self, responses=None):
         self.is_open = True
         self.writes = []
+        self.timeout = 1
+        self.responses = list(responses or [])
 
     def write(self, payload: bytes):
         self.writes.append(payload.decode().strip())
+
+    def readline(self):
+        if self.responses:
+            return (self.responses.pop(0) + "\n").encode()
+        return b""
 
 
 def _ctrl(test_mode: bool = True):
@@ -65,8 +72,8 @@ def test_parse_response_variants():
     assert c.stepper_angles[1] == 20
 
     c.stepper_angles[0] = 30
-    assert c._parse_response("ERR,03", 0) == 30
-    assert c._parse_response("", 0) == 30
+    assert c._parse_response("ERR,03", 0) is None
+    assert c._parse_response("", 0) is None
     c.cleanup()
 
 
@@ -102,6 +109,17 @@ def test_timeout_estimation_includes_steps_command():
     c.cleanup()
 
 
+def test_timeout_estimation_matches_firmware_speed_scale():
+    c = _ctrl()
+    t_slow = c._estimate_serial_timeout("U,0,30,3", 0)
+    t_normal = c._estimate_serial_timeout("U,0,30,8", 0)
+    t_fast = c._estimate_serial_timeout("U,0,30,16", 0)
+
+    assert t_slow > t_normal > t_fast
+    assert t_normal > 4.0
+    c.cleanup()
+
+
 def test_send_command_allows_sparse_connected_slot_mapping():
     c = _ctrl(test_mode=False)
     conn = FakeSerialConn()
@@ -114,4 +132,45 @@ def test_send_command_allows_sparse_connected_slot_mapping():
 
     assert result == 30
     assert conn.writes == ["U,0,30,8"]
+    c.cleanup()
+
+
+def test_send_command_rejects_implausible_motion_reply_after_resync():
+    c = _ctrl(test_mode=False)
+    conn = FakeSerialConn()
+
+    c.connected_slots = {2}
+    c.serial_conns = {2: conn}
+    c.stepper_angles[4] = 290
+
+    responses = iter(["OKS,1,0", "ALL,S0:149,S1:0"])
+    c._read_command_response = lambda *_args, **_kwargs: next(responses)
+
+    result = c._send_command("V,4,20,8", 4)
+
+    assert result is None
+    assert conn.writes == ["V,0,20,8", "E"]
+    c.cleanup()
+
+
+def test_read_command_response_skips_stale_other_local_motor_reply():
+    c = _ctrl(test_mode=False)
+    conn = FakeSerialConn(["OKS,1,90", "OKS,0,200"])
+
+    resp = c._read_command_response(conn, board_slot=2, timeout_seconds=1.0, expected_local_id=0)
+
+    assert resp == "OKS,0,200"
+    assert c.stepper_angles[5] == 90
+    assert c.stepper_angles[4] == 200
+    c.cleanup()
+
+
+def test_drain_pending_responses_updates_board_angles():
+    c = _ctrl(test_mode=False)
+    conn = FakeSerialConn(["OKS,1,180", "OKS,0,45"])
+
+    c._drain_pending_responses(conn, board_slot=2)
+
+    assert c.stepper_angles[5] == 180
+    assert c.stepper_angles[4] == 45
     c.cleanup()
