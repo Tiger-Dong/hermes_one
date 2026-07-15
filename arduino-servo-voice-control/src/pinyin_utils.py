@@ -547,6 +547,38 @@ class StepperCommandMatcher:
         "kuai": FAST_SPEED,
     }
 
+    NUMERAL_TOKENS = {
+        "ling",
+        "yi",
+        "er",
+        "liang",
+        "san",
+        "si",
+        "wu",
+        "liu",
+        "qi",
+        "ba",
+        "jiu",
+        "shi",
+        "bai",
+        "qian",
+        "wan",
+    }
+
+    VALUE_CONTEXT_TOKENS = {"du", "bu", "quan", "ban"}
+
+    IMPLICIT_DEVICE_PREFIX_TOKENS = {
+        "qing",
+        "bang",
+        "wo",
+        "gei",
+        "ba",
+        "yi",
+        "xia",
+        "ma",
+        "fan",
+    }
+
     def _extract_speed(self, text_pinyin: str) -> Optional[int]:
         """从拼音文本中提取速度。返回 None 表示未检测到速度词。"""
         for kw_py, speed in self.SPEED_KEYWORDS.items():
@@ -559,6 +591,24 @@ class StepperCommandMatcher:
                 if kw_py in tokens:
                     return speed
         return None
+
+    def _allows_implicit_default_device(self, text_tokens: list[str], action_window: tuple[int, int]) -> bool:
+        prefix_tokens = text_tokens[: action_window[0]]
+        if not prefix_tokens:
+            return True
+
+        if not any(token in self.NUMERAL_TOKENS for token in prefix_tokens):
+            return True
+
+        allowed_tokens = (
+            self.NUMERAL_TOKENS
+            | self.VALUE_CONTEXT_TOKENS
+            | self.IMPLICIT_DEVICE_PREFIX_TOKENS
+        )
+        return all(token in allowed_tokens for token in prefix_tokens)
+
+    def _format_device_label(self, device_id: int) -> str:
+        return f"电机{device_id + 1}"
 
     def match(self, text: str) -> Optional[tuple]:
         """
@@ -581,11 +631,6 @@ class StepperCommandMatcher:
 
         # 2. 提取设备窗口/ID
         device_id, device_window = self._find_device_window(py_tokens)
-        if device_id is None:
-            if self._looks_like_device_reference(py_tokens):
-                return None
-            device_id = 0
-        device_name = self.stepper_names.get(device_id, f"步进{device_id}")
 
         # 3. 匹配动作窗口
         action_hit = self._find_action_window(py_tokens)
@@ -594,6 +639,15 @@ class StepperCommandMatcher:
 
         best_pattern, action_window = action_hit
         _, action, needs_angle, needs_speed, default_value = best_pattern
+
+        if device_id is None:
+            if self._looks_like_device_reference(py_tokens):
+                return None
+            if not self._allows_implicit_default_device(py_tokens, action_window):
+                return None
+            device_id = 0
+
+        device_label = self._format_device_label(device_id)
 
         # 4. 先按窗口提取参数
         value_window_py = self._build_value_window(py_tokens, action_window, device_window)
@@ -630,12 +684,12 @@ class StepperCommandMatcher:
                 cmd_str = f"{relative_action},{device_id},{angle},{speed}"
                 unit_suffix = "步" if angle_unit == "step" else "度"
                 dir_desc = "逆时针" if direction == 2 else "顺时针"
-                desc = f"{device_name}{dir_desc}{angle}{unit_suffix}"
+                desc = f"{device_label}{dir_desc}{angle}{unit_suffix}"
                 return (cmd_str, desc, device_id, "stepper", speed)
 
             cmd_str = f"{action},{device_id},{direction},{speed}"
             dir_desc = "正转" if direction == 1 else "反转"
-            desc = f"{device_name}{dir_desc}"
+            desc = f"{device_label}{dir_desc}"
         elif action == "C":
             value = explicit_speed if explicit_speed is not None else (
                 default_value if default_value is not None else self.DEFAULT_SPEED
@@ -646,10 +700,10 @@ class StepperCommandMatcher:
                 self.NORMAL_SPEED: "中速",
                 self.FAST_SPEED: "快速",
             }.get(value, str(value))
-            desc = f"{device_name}设为{spd_desc}"
+            desc = f"{device_label}设为{spd_desc}"
         elif action in ("W", "Z"):
             cmd_str = f"{action},{device_id},0"
-            desc = f"{device_name}归零" if action == "W" else f"{device_name}已停止"
+            desc = f"{device_label}归零" if action == "W" else f"{device_label}已停止"
         elif needs_angle:
             if action in ("U", "V") and angle <= 0:
                 angle = 10
@@ -660,9 +714,9 @@ class StepperCommandMatcher:
                 "U": f"顺时针{angle}{unit_suffix}",
                 "V": f"逆时针{angle}{unit_suffix}",
             }.get(action, action)
-            desc = f"{device_name}{action_desc}"
+            desc = f"{device_label}{action_desc}"
         else:
             cmd_str = f"{action},{device_id},0"
-            desc = f"{device_name}执行{action}"
+            desc = f"{device_label}执行{action}"
 
         return (cmd_str, desc, device_id, "stepper", speed if needs_speed else None)
