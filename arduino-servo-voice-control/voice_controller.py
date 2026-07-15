@@ -177,6 +177,7 @@ class StepperVoiceController:
         self.running = True
         self.serial_conns: dict[int, serial.Serial] = {}
         self.port_to_slot: dict[str, int] = {}
+        self.connected_slots: set[int] = set()
 
         # Runtime state by logical step id (0-based)
         self.stepper_count = self.requested_board_count * self.BOARD_STEPPER_COUNT
@@ -466,6 +467,7 @@ class StepperVoiceController:
     def _connect_serial(self) -> bool:
         if self.test_mode:
             print("🧪 测试模式")
+            self.connected_slots = set(range(self.requested_board_count))
             return True
 
         ports = self._find_candidate_ports()
@@ -476,6 +478,7 @@ class StepperVoiceController:
         errors = []
         self.serial_conns = {}
         self.port_to_slot = {}
+        self.connected_slots = set()
 
         for port in ports:
             fp = self._make_port_fingerprint(port)
@@ -492,6 +495,7 @@ class StepperVoiceController:
 
             self.serial_conns[slot] = conn
             self.port_to_slot[port.device] = slot
+            self.connected_slots.add(slot)
             print(f"✅ 已连接: {port.device} -> slot {slot} (Step {slot * 2 + 1}/Step {slot * 2 + 2})")
 
         self._save_mapping_file(self.mapping_data)
@@ -504,7 +508,7 @@ class StepperVoiceController:
         for e in errors:
             print(f"⚠️ 已跳过串口: {e}")
 
-        self.stepper_count = len(self.serial_conns) * self.BOARD_STEPPER_COUNT
+        self.stepper_count = self._available_device_count()
         self._sync_arduino_state()
         return True
 
@@ -528,6 +532,27 @@ class StepperVoiceController:
 
     def _global_device_id(self, board_slot: int, local_device_id: int) -> int:
         return board_slot * self.BOARD_STEPPER_COUNT + local_device_id
+
+    def _available_device_ids(self) -> list[int]:
+        if self.test_mode:
+            return list(range(self.stepper_count))
+        if not self.connected_slots:
+            return []
+        device_ids = []
+        for slot in sorted(self.connected_slots):
+            for local_id in range(self.BOARD_STEPPER_COUNT):
+                device_ids.append(self._global_device_id(slot, local_id))
+        return device_ids
+
+    def _is_device_available(self, device_id: int) -> bool:
+        if device_id < 0 or device_id >= self.MAX_STEPPERS:
+            return False
+        if self.test_mode:
+            return device_id < self.stepper_count
+        return self._board_index_for_device(device_id) in self.connected_slots
+
+    def _available_device_count(self) -> int:
+        return len(self._available_device_ids())
 
     def _rewrite_command_for_board(self, cmd: str, device_id: int) -> str:
         parts = cmd.split(",")
@@ -604,8 +629,8 @@ class StepperVoiceController:
         return self.stepper_angles.get(device_id, 0)
 
     def _send_command(self, cmd: str, device_id: int = 0) -> Optional[int]:
-        if device_id >= self.stepper_count:
-            print(f"⚠️ 设备 {device_id} 超出当前步进数 {self.stepper_count}")
+        if not self._is_device_available(device_id):
+            print(f"⚠️ 设备 {device_id} 当前不可用，可用步进: {self._available_device_ids()}")
             return None
 
         parts = cmd.split(",")
@@ -665,15 +690,15 @@ class StepperVoiceController:
         if self.test_mode:
             if action == "D":
                 value = int(cmd.split(",")[1]) if "," in cmd else 0
-                for i in range(self.stepper_count):
+                for i in self._available_device_ids():
                     self.stepper_angles[i] = value % 360
                     self.stepper_running[i] = False
             elif action == "E":
                 pass
             elif action == "F":
-                for i in range(self.stepper_count):
+                for i in self._available_device_ids():
                     self.stepper_running[i] = False
-            return {str(i): self.stepper_angles[i] for i in range(self.stepper_count)}
+            return {str(i): self.stepper_angles[i] for i in self._available_device_ids()}
 
         if not self.serial_conns and not self._connect_serial():
             return None
@@ -691,9 +716,9 @@ class StepperVoiceController:
                     for local_id in range(self.BOARD_STEPPER_COUNT):
                         self.stepper_running[self._global_device_id(slot, local_id)] = False
             if action == "D":
-                for i in range(self.stepper_count):
+                for i in self._available_device_ids():
                     self.stepper_running[i] = False
-            return {str(i): self.stepper_angles[i] for i in range(self.stepper_count)}
+            return {str(i): self.stepper_angles[i] for i in self._available_device_ids()}
         except Exception as e:
             print(f"❌ 批量命令失败: {e}")
             return None
@@ -703,8 +728,9 @@ class StepperVoiceController:
     def _normalize_text(self, text: str) -> str:
         t = text.strip().lower()
         t = t.replace(",", "")
+        t = re.sub(r"[.:;!?]+", " ", t)
         t = re.sub(r"\s+", " ", t)
-        return t
+        return t.strip()
 
     def _parse_stepper_id(self, text: str) -> Optional[int]:
         m = re.search(
@@ -739,7 +765,7 @@ class StepperVoiceController:
 
     def _extract_speed_word(self, text: str) -> Optional[int]:
         for word, speed in self.SPEED_WORDS.items():
-            if re.fullmatch(rf"(?:set\s+to\s+)?{word}", text):
+            if re.fullmatch(rf"(?:(?:set\s+to|move|go)\s+)?{word}", text):
                 return speed
         return None
 
@@ -956,6 +982,17 @@ class StepperVoiceController:
         elif action == "Y":
             self.stepper_running[device_id] = False
 
+    def _update_speed_state(self, device_id: int, cmd_str: str):
+        parts = cmd_str.split(",")
+        action = parts[0]
+
+        if action == "C" and len(parts) >= 3 and parts[2].lstrip("-").isdigit():
+            self.stepper_speeds[device_id] = max(1, min(16, int(parts[2])))
+            return
+
+        if len(parts) >= 4 and parts[3].lstrip("-").isdigit():
+            self.stepper_speeds[device_id] = max(1, min(16, int(parts[3])))
+
     def _update_matcher_state(self, device_id: int, cmd_str: str):
         if self.chinese_matcher is None or device_id < 0:
             return
@@ -1005,6 +1042,7 @@ class StepperVoiceController:
 
         self.stepper_angles[device_id] = new_angle
         self._update_running_state(device_id, cmd_str)
+        self._update_speed_state(device_id, cmd_str)
         self._update_matcher_state(device_id, cmd_str)
         entry["arduino_success"] = True
         entry["arduino_response"] = f"OKS,{device_id},{new_angle}"
@@ -1046,10 +1084,11 @@ class StepperVoiceController:
         self._write_log(entry)
 
     def _print_status_json(self):
+        device_ids = self._available_device_ids()
         status = {
-            "stepper_angles": {str(i): self.stepper_angles[i] for i in range(self.stepper_count)},
-            "stepper_running": {str(i): self.stepper_running[i] for i in range(self.stepper_count)},
-            "stepper_speeds": {str(i): self.stepper_speeds[i] for i in range(self.stepper_count)},
+            "stepper_angles": {str(i): self.stepper_angles[i] for i in device_ids},
+            "stepper_running": {str(i): self.stepper_running[i] for i in device_ids},
+            "stepper_speeds": {str(i): self.stepper_speeds[i] for i in device_ids},
         }
         print(f"[E2E_STATUS] {json.dumps(status, ensure_ascii=False)}", flush=True)
 

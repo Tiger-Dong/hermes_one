@@ -41,6 +41,8 @@ def test_runtime_speed_words_set_speed():
     assert c._parse_command("step three fast") == ("C,2,16", "Step 3 set to speed 16", 2, "stepper", None)
     assert c._parse_command("step four slower") == ("C,3,3", "Step 4 set to speed 3", 3, "stepper", None)
     assert c._parse_command("step five faster") == ("C,4,16", "Step 5 set to speed 16", 4, "stepper", None)
+    assert c._parse_command("step five: move faster") == ("C,4,16", "Step 5 set to speed 16", 4, "stepper", None)
+    assert c._parse_command("step five. fast") == ("C,4,16", "Step 5 set to speed 16", 4, "stepper", None)
     c.cleanup()
 
 

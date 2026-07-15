@@ -4,6 +4,15 @@
 from voice_controller import ServoVoiceController
 
 
+class FakeSerialConn:
+    def __init__(self):
+        self.is_open = True
+        self.writes = []
+
+    def write(self, payload: bytes):
+        self.writes.append(payload.decode().strip())
+
+
 def _ctrl(test_mode: bool = True):
     return ServoVoiceController(test_mode=test_mode, no_feedback=True)
 
@@ -90,4 +99,19 @@ def test_timeout_estimation_includes_steps_command():
 
     assert t_rotate >= c.SERIAL_RESPONSE_MIN_TIMEOUT
     assert t_steps >= c.SERIAL_RESPONSE_MIN_TIMEOUT
+    c.cleanup()
+
+
+def test_send_command_allows_sparse_connected_slot_mapping():
+    c = _ctrl(test_mode=False)
+    conn = FakeSerialConn()
+
+    c.connected_slots = {2}
+    c.serial_conns = {2: conn}
+    c._read_command_response = lambda *_args, **_kwargs: "OKS,0,30"
+
+    result = c._send_command("U,4,30,8", 4)
+
+    assert result == 30
+    assert conn.writes == ["U,0,30,8"]
     c.cleanup()

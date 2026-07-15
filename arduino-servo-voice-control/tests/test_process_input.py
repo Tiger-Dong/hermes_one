@@ -20,6 +20,17 @@ class MockController(ServoVoiceController):
         self.log_entries.append(entry.copy())
 
 
+class MockSerialController(MockController):
+    def __init__(self):
+        super().__init__()
+        self.test_mode = False
+
+    def _send_command(self, cmd: str, device_id: int = 0):
+        if cmd.startswith("C,"):
+            return self.stepper_angles[device_id]
+        return super()._send_command(cmd, device_id)
+
+
 def test_rotate_updates_angle_and_log_success():
     ctrl = MockController()
     ctrl._process_input("step 1 rotate clockwise 30 degrees")
@@ -115,6 +126,17 @@ def test_speed_level_command_updates_live_speed_state():
     assert ctrl.stepper_speeds[0] == 16
     assert ctrl.log_entries[-1]["parsed_command"] == "C,0,16"
 
+    ctrl.cleanup()
+
+
+def test_speed_level_command_updates_live_speed_state_non_test_mode_path():
+    ctrl = MockSerialController()
+
+    ctrl._process_input("step five: move faster")
+
+    assert ctrl.stepper_speeds[4] == 16
+    assert ctrl.log_entries[-1]["parsed_command"] == "C,4,16"
+    assert ctrl.log_entries[-1]["arduino_success"] is True
     ctrl.cleanup()
 
 
