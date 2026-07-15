@@ -38,7 +38,7 @@ def test_pipeline_success_rotate():
 
         assert result.success is True
         assert result.recognized_text == "step 1 rotate clockwise 20 degrees"
-        assert result.executed_commands == ["U,0,20,5"]
+        assert result.executed_commands == ["U,0,20,8"]
         assert ctrl.stepper_angles[0] == 20
         summary = metrics.summary()
         assert summary["_meta"]["total_runs"] == 1
@@ -74,7 +74,7 @@ def test_infer_commands_returns_parser_output():
     ctrl = ServoVoiceController(test_mode=True, no_feedback=True)
     runner = PipelineRunner(ctrl, suppress_tts=True)
 
-    assert runner._infer_commands("step 2 move backward 100 steps") == ["Y,1,-100,5"]
+    assert runner._infer_commands("step 2 move backward 100 steps") == ["Y,1,-100,8"]
     assert runner._infer_commands("hello world") == []
 
 
@@ -83,5 +83,5 @@ def test_build_feedback_variants():
     runner = PipelineRunner(ctrl, suppress_tts=True)
 
     assert runner._build_feedback("x", []) == "无法识别指令"
-    assert runner._build_feedback("x", ["U,0,20,5"]) == "已执行"
+    assert runner._build_feedback("x", ["U,0,20,8"]) == "已执行"
     assert runner._build_feedback("x", ["A", "B"]) == "已执行 2 个命令"

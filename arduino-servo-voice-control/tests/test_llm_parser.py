@@ -27,9 +27,9 @@ def test_parse_step_id_supports_words_and_numbers():
 
 def test_parse_speed_words():
     c = _ctrl()
-    assert c._parse_speed("move slowly") == 2
-    assert c._parse_speed("move quickly") == 9
-    assert c._parse_speed("move forward") == 5
+    assert c._parse_speed("move slowly") == 3
+    assert c._parse_speed("move quickly") == 16
+    assert c._parse_speed("move forward") == 8
     c.cleanup()
 
 
@@ -38,7 +38,7 @@ def test_rotate_requires_degrees_keyword():
     assert c._parse_command("step 1 rotate 20") is None
     assert c._parse_command("step 1 rotate clockwise") is None
     assert c._parse_command("step 1 rotate clockwise 20 degrees") == (
-        "U,0,20,5", "Step 1 rotate clockwise 20 degrees", 0, "stepper", 5
+        "U,0,20,8", "Step 1 rotate clockwise 20 degrees", 0, "stepper", 8
     )
     c.cleanup()
 
@@ -46,15 +46,15 @@ def test_rotate_requires_degrees_keyword():
 def test_move_steps_and_continuous_defaults():
     c = _ctrl()
     assert c._parse_command("step 3 move 200 steps") == (
-        "Y,2,200,5", "Step 3 move forward 200 steps", 2, "stepper", 5
+        "Y,2,200,8", "Step 3 move forward 200 steps", 2, "stepper", 8
     )
     assert c._parse_command("step 3 move backward") is None
     assert c._parse_command("step 3 move backward continuously") == (
-        "X,2,2,5", "Step 3 move backward continuously", 2, "stepper", 5
+        "X,2,2,8", "Step 3 move backward continuously", 2, "stepper", 8
     )
     assert c._parse_command("step 3 move") is None
     assert c._parse_command("step 3 move continuously") == (
-        "X,2,1,5", "Step 3 move forward continuously", 2, "stepper", 5
+        "X,2,1,8", "Step 3 move forward continuously", 2, "stepper", 8
     )
     c.cleanup()
 
@@ -62,24 +62,24 @@ def test_move_steps_and_continuous_defaults():
 def test_case_insensitive_and_thousand_separator():
     c = _ctrl()
     cmd = c._parse_command("StEp 4: MoVe Backward 1,000 StEpS Quickly")
-    assert cmd == ("Y,3,-1000,9", "Step 4 move backward 1000 steps", 3, "stepper", 9)
+    assert cmd == ("Y,3,-1000,16", "Step 4 move backward 1000 steps", 3, "stepper", 16)
     c.cleanup()
 
 
 def test_rotate_supports_spoken_english_numbers():
     c = _ctrl()
     assert c._parse_command("Step two: Rotate counterclockwise, fifteen degrees.") == (
-        "V,1,15,5",
+        "V,1,15,8",
         "Step 2 rotate counterclockwise 15 degrees",
         1,
         "stepper",
-        5,
+        8,
     )
     assert c._parse_command("Step four: Rotate fifty degrees.") == (
-        "U,3,50,5",
+        "U,3,50,8",
         "Step 4 rotate clockwise 50 degrees",
         3,
         "stepper",
-        5,
+        8,
     )
     c.cleanup()

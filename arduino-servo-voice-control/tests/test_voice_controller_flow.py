@@ -34,7 +34,7 @@ def test_process_input_rotate_command_updates_angle():
     ctrl._process_input("step 1 rotate clockwise 20 degrees")
 
     assert ctrl.written_logs[-1]["parse_success"] is True
-    assert ctrl.written_logs[-1]["parsed_command"] == "U,0,20,5"
+    assert ctrl.written_logs[-1]["parsed_command"] == "U,0,20,8"
     assert ctrl.stepper_angles[0] == 20
     ctrl.cleanup()
 
@@ -43,9 +43,9 @@ def test_process_input_continuous_move_and_stop():
     ctrl = MinimalController()
 
     ctrl._process_input("step 2 move forward continuously quickly")
-    assert ctrl.written_logs[-1]["parsed_command"] == "X,1,1,9"
+    assert ctrl.written_logs[-1]["parsed_command"] == "X,1,1,16"
     assert ctrl.stepper_running[1] is True
-    assert ctrl.stepper_speeds[1] == 9
+    assert ctrl.stepper_speeds[1] == 16
 
     ctrl._process_input("step two stop")
     assert ctrl.written_logs[-1]["parsed_command"] == "Z,1,0"

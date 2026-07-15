@@ -45,6 +45,8 @@ const char CMD_BATCH_HOME     = 'D';
 const char CMD_QUERY_ALL      = 'E';
 const char CMD_STOP_ALL       = 'F';
 
+const int DEFAULT_SPEED = 8;
+
 const unsigned long BAUDRATE = 115200;
 
 // ── 全局变量 ──
@@ -89,7 +91,7 @@ void releaseStepper(int id) {
 }
 
 void stepStepper(int id, int steps, int speedLevel) {
-  int delayMs = map(speedLevel, 1, 10, 20, 2);
+  int delayMs = map(speedLevel, 1, 16, 20, 2);
   for (int i = 0; i < abs(steps); i++) {
     if (Serial.available() > 0) break;
     if (steps > 0) stepperCurrentStep[id]++;
@@ -131,7 +133,7 @@ void setup() {
     }
     stepperCurrentStep[i] = 0;
     stepperAngle[i] = 0;
-    stepperSpeed[i] = 5;
+    stepperSpeed[i] = DEFAULT_SPEED;
     stepperRunning[i] = false;
     stepperDir[i] = 0;
   }
@@ -186,7 +188,7 @@ void checkButton() {
 void updateSteppers() {
   for (int i = 0; i < STEPPER_COUNT; i++) {
     if (!stepperRunning[i]) continue;
-    int delayMs = map(stepperSpeed[i], 1, 10, 20, 2);
+    int delayMs = map(stepperSpeed[i], 1, 16, 20, 2);
     if (millis() - lastStepTime[i] >= (unsigned long)delayMs) {
       lastStepTime[i] = millis();
       if (stepperDir[i] == 1) stepperCurrentStep[i]++;
@@ -251,7 +253,7 @@ void processCommand(String cmd) {
 
   int devId = cmd.substring(firstComma + 1, secondComma).toInt();
   int value = cmd.substring(secondComma + 1, thirdComma == -1 ? cmd.length() : thirdComma).toInt();
-  int speed = (thirdComma == -1) ? 5 : cmd.substring(thirdComma + 1).toInt();
+  int speed = (thirdComma == -1) ? DEFAULT_SPEED : cmd.substring(thirdComma + 1).toInt();
 
   // 步进命令
   if (action == CMD_STEPPER_ABS || action == CMD_STEPPER_CW ||
@@ -289,7 +291,7 @@ void executeStepper(int id, char action, int value, int speed) {
       if (value == 1 || value == 2) {
         stepperRunning[id] = true;
         stepperDir[id] = value;
-        stepperSpeed[id] = constrain(speed, 1, 10);
+        stepperSpeed[id] = constrain(speed, 1, 16);
         lastStepTime[id] = millis();
       } else if (value == 0) {
         stepperRunning[id] = false;
@@ -302,12 +304,12 @@ void executeStepper(int id, char action, int value, int speed) {
       break;
     case CMD_STEPPER_STEPS: // Y: 按步数移动 (value 可正可负)
       stepStepper(id, value, speed);
-      stepperSpeed[id] = constrain(speed, 1, 10);
+      stepperSpeed[id] = constrain(speed, 1, 16);
       stepperRunning[id] = false;
       stepperDir[id] = 0;
       break;
     case CMD_STEPPER_SPEED:// C: 设置速度
-      stepperSpeed[id] = constrain(value, 1, 10);
+      stepperSpeed[id] = constrain(value, 1, 16);
       break;
     case CMD_STEPPER_STOP: // Z: 停止
       stepperRunning[id] = false;
@@ -329,7 +331,7 @@ void executeStepper(int id, char action, int value, int speed) {
 
 void executeBatch(int angle) {
   for (int i = 0; i < STEPPER_COUNT; i++) {
-    moveStepperTo(i, angle, 5);
+    moveStepperTo(i, angle, DEFAULT_SPEED);
   }
   sendAllStepperStatus();
 }

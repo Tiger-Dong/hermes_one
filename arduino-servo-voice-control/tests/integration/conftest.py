@@ -62,7 +62,7 @@ def test_controller(whisper_model):
             self.current_angle = 90
             self.current_angles = {0: 90, 1: 90}
             self.stepper_angles = {i: 0 for i in range(ServoVoiceController.STEPPER_COUNT)}
-            self.stepper_speeds = {i: 5 for i in range(ServoVoiceController.STEPPER_COUNT)}
+            self.stepper_speeds = {i: ServoVoiceController.DEFAULT_SPEED for i in range(ServoVoiceController.STEPPER_COUNT)}
             self.stepper_running = {i: False for i in range(ServoVoiceController.STEPPER_COUNT)}
             self.running = True
             self.serial_conn = None

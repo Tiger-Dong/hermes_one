@@ -20,11 +20,12 @@ class ArduinoStepperProtocol:
     SERVO_MIN = 0
     SERVO_MAX = 180
     STEPPER_MOD = 360
+    DEFAULT_SPEED = 8
 
     def __init__(self):
         self.servo_angles = {0: 90, 1: 90}
         self.stepper_angles = {0: 0, 1: 0}
-        self.stepper_speeds = {0: 5, 1: 5}
+        self.stepper_speeds = {0: self.DEFAULT_SPEED, 1: self.DEFAULT_SPEED}
         self.stepper_running = {0: False, 1: False}
 
     def _clamp_servo(self, v):
@@ -217,10 +218,10 @@ class TestStepperContinuous(unittest.TestCase):
         self.sim = ArduinoStepperProtocol()
 
     def test_continuous_cw(self):
-        resp = self.sim.process_command("X,0,1,8")
+        resp = self.sim.process_command("X,0,1,16")
         self.assertEqual(resp, "OKS,0,0")
         self.assertTrue(self.sim.stepper_running[0])
-        self.assertEqual(self.sim.stepper_speeds[0], 8)
+        self.assertEqual(self.sim.stepper_speeds[0], 16)
 
     def test_continuous_ccw(self):
         resp = self.sim.process_command("X,0,2,5")
@@ -240,9 +241,9 @@ class TestStepperContinuous(unittest.TestCase):
         self.assertEqual(self.sim.stepper_angles[0], 0)
 
     def test_set_speed(self):
-        resp = self.sim.process_command("C,0,2")
+        resp = self.sim.process_command("C,0,3")
         self.assertEqual(resp, "OKS,0,0")
-        self.assertEqual(self.sim.stepper_speeds[0], 2)
+        self.assertEqual(self.sim.stepper_speeds[0], 3)
 
 
 class TestBatchAndQuery(unittest.TestCase):

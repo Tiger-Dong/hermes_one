@@ -70,9 +70,19 @@ class StepperVoiceController:
         "debug console",
     )
 
+    SLOW_SPEED = 3
+    NORMAL_SPEED = 8
+    FAST_SPEED = 16
+    DEFAULT_SPEED = NORMAL_SPEED
+
     SPEED_WORDS = {
-        "quickly": 9,
-        "slowly": 2,
+        "quickly": FAST_SPEED,
+        "slowly": SLOW_SPEED,
+        "slow": SLOW_SPEED,
+        "slower": SLOW_SPEED,
+        "normal": NORMAL_SPEED,
+        "fast": FAST_SPEED,
+        "faster": FAST_SPEED,
     }
 
     NUMBER_WORDS = {
@@ -171,7 +181,7 @@ class StepperVoiceController:
         # Runtime state by logical step id (0-based)
         self.stepper_count = self.requested_board_count * self.BOARD_STEPPER_COUNT
         self.stepper_angles = {i: 0 for i in range(self.MAX_STEPPERS)}
-        self.stepper_speeds = {i: 5 for i in range(self.MAX_STEPPERS)}
+        self.stepper_speeds = {i: self.DEFAULT_SPEED for i in range(self.MAX_STEPPERS)}
         self.stepper_running = {i: False for i in range(self.MAX_STEPPERS)}
         self.chinese_matcher = self._build_chinese_matcher()
 
@@ -528,7 +538,7 @@ class StepperVoiceController:
     def _estimate_serial_timeout(self, cmd: str, device_id: int) -> float:
         parts = cmd.split(",")
         action = parts[0] if parts else ""
-        speed = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 5
+        speed = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else self.DEFAULT_SPEED
         speed = max(1, min(10, speed))
 
         if action not in {"T", "U", "V", "W", "Y"}:
@@ -603,8 +613,8 @@ class StepperVoiceController:
 
         if self.test_mode:
             value = int(parts[2]) if len(parts) >= 3 and parts[2].lstrip("-").isdigit() else 0
-            speed = int(parts[3]) if len(parts) >= 4 and parts[3].lstrip("-").isdigit() else 5
-            speed = max(1, min(10, speed))
+            speed = int(parts[3]) if len(parts) >= 4 and parts[3].lstrip("-").isdigit() else self.DEFAULT_SPEED
+            speed = max(1, min(16, speed))
 
             if action == "T":
                 self.stepper_angles[device_id] = value % 360
@@ -725,7 +735,13 @@ class StepperVoiceController:
         for word, speed in self.SPEED_WORDS.items():
             if re.search(rf"\b{word}\b", text):
                 return speed
-        return 5
+        return self.DEFAULT_SPEED
+
+    def _extract_speed_word(self, text: str) -> Optional[int]:
+        for word, speed in self.SPEED_WORDS.items():
+            if re.fullmatch(rf"(?:set\s+to\s+)?{word}", text):
+                return speed
+        return None
 
     def _extract_int(self, text: str) -> Optional[int]:
         m = re.search(r"\b([0-9]+)\b", text)
@@ -832,6 +848,16 @@ class StepperVoiceController:
 
         body = self._strip_stepper_prefix(normalized)
         speed = self._parse_speed(body)
+
+        speed_word = self._extract_speed_word(body)
+        if speed_word is not None:
+            return (
+                f"C,{device_id},{speed_word}",
+                f"Step {device_id + 1} set to speed {speed_word}",
+                device_id,
+                "stepper",
+                None,
+            )
 
         # stop
         if re.search(r"\bstop\b", body):

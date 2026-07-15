@@ -21,13 +21,13 @@ def test_end_to_end_rotate_move_stop_sequence():
     ctrl = MockController()
 
     ctrl._process_input("step 1 rotate clockwise 20 degrees")
-    assert ctrl.logs[-1]["parsed_command"] == "U,0,20,5"
+    assert ctrl.logs[-1]["parsed_command"] == "U,0,20,8"
     assert ctrl.stepper_angles[0] == 20
 
     ctrl._process_input("step 1 move forward continuously quickly")
-    assert ctrl.logs[-1]["parsed_command"] == "X,0,1,9"
+    assert ctrl.logs[-1]["parsed_command"] == "X,0,1,16"
     assert ctrl.stepper_running[0] is True
-    assert ctrl.stepper_speeds[0] == 9
+    assert ctrl.stepper_speeds[0] == 16
 
     ctrl._process_input("step one stop")
     assert ctrl.logs[-1]["parsed_command"] == "Z,0,0"

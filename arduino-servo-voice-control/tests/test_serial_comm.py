@@ -28,12 +28,12 @@ def test_send_command_rotate_absolute_relative_home_test_mode():
 def test_send_command_continuous_speed_stop_and_steps():
     c = _ctrl()
 
-    c._send_command("X,1,1,9", 1)
+    c._send_command("X,1,1,16", 1)
     assert c.stepper_running[1] is True
-    assert c.stepper_speeds[1] == 9
+    assert c.stepper_speeds[1] == 16
 
-    c._send_command("C,1,2", 1)
-    assert c.stepper_speeds[1] == 2
+    c._send_command("C,1,3", 1)
+    assert c.stepper_speeds[1] == 3
 
     before = c.stepper_angles[1]
     c._send_command("Y,1,-100,5", 1)

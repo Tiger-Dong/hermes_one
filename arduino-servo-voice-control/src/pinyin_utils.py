@@ -247,6 +247,11 @@ class StepperCommandMatcher:
     支持可配置的设备命名，命名由外部传入，本类不再内置默认值。
     """
 
+    SLOW_SPEED = 3
+    NORMAL_SPEED = 8
+    FAST_SPEED = 16
+    DEFAULT_SPEED = NORMAL_SPEED
+
     # 命令模式：(拼音关键词, action, 需要角度, 需要速度, 默认值)
     PATTERNS = [
         # 绝对角度
@@ -275,9 +280,9 @@ class StepperCommandMatcher:
         ("gui ling", "W", False, False, 0),
         ("hui ling", "W", False, False, 0),
         # 设速度
-        ("man su", "C", False, False, 2),
-        ("zhong su", "C", False, False, 5),
-        ("kuai su", "C", False, False, 8),
+        ("man su", "C", False, False, SLOW_SPEED),
+        ("zhong su", "C", False, False, NORMAL_SPEED),
+        ("kuai su", "C", False, False, FAST_SPEED),
     ]
 
     # 批量命令
@@ -357,7 +362,7 @@ class StepperCommandMatcher:
             self._id_pinyins[dev_id] = unique_variants
 
         # 各设备的当前速度和方向（由 voice_controller 更新）
-        self.current_speeds = {dev_id: 5 for dev_id in self.stepper_ids}
+        self.current_speeds = {dev_id: self.DEFAULT_SPEED for dev_id in self.stepper_ids}
         self.current_dirs = {dev_id: 1 for dev_id in self.stepper_ids}  # 1=CW, 2=CCW
 
     def _find_device_window(self, text_tokens: list[str]) -> tuple[Optional[int], Optional[tuple[int, int]]]:
@@ -531,15 +536,15 @@ class StepperCommandMatcher:
 
     # 速度关键词
     SPEED_KEYWORDS = {
-        "man su": 2,
-        "zhong su": 5,
-        "kuai su": 8,
+        "man su": SLOW_SPEED,
+        "zhong su": NORMAL_SPEED,
+        "kuai su": FAST_SPEED,
     }
 
     SINGLE_SPEED_KEYWORDS = {
-        "man": 2,
-        "zhong": 5,
-        "kuai": 8,
+        "man": SLOW_SPEED,
+        "zhong": NORMAL_SPEED,
+        "kuai": FAST_SPEED,
     }
 
     def _extract_speed(self, text_pinyin: str) -> Optional[int]:
@@ -600,7 +605,7 @@ class StepperCommandMatcher:
             explicit_speed = self._extract_speed(py)
         if explicit_speed is not None:
             self.current_speeds[device_id] = explicit_speed
-        speed = self.current_speeds.get(device_id, 5)
+        speed = self.current_speeds.get(device_id, self.DEFAULT_SPEED)
 
         # 5. 构建命令
         if action == "X":
@@ -633,10 +638,14 @@ class StepperCommandMatcher:
             desc = f"{device_name}{dir_desc}"
         elif action == "C":
             value = explicit_speed if explicit_speed is not None else (
-                default_value if default_value is not None else 5
+                default_value if default_value is not None else self.DEFAULT_SPEED
             )
             cmd_str = f"{action},{device_id},{value}"
-            spd_desc = {2: "慢速", 5: "中速", 8: "快速"}.get(value, str(value))
+            spd_desc = {
+                self.SLOW_SPEED: "慢速",
+                self.NORMAL_SPEED: "中速",
+                self.FAST_SPEED: "快速",
+            }.get(value, str(value))
             desc = f"{device_name}设为{spd_desc}"
         elif action in ("W", "Z"):
             cmd_str = f"{action},{device_id},0"

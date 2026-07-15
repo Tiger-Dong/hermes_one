@@ -27,7 +27,7 @@ def test_rotate_updates_angle_and_log_success():
     assert ctrl.stepper_angles[0] == 30
     assert ctrl.log_entries[-1]["parse_success"] is True
     assert ctrl.log_entries[-1]["arduino_success"] is True
-    assert ctrl.log_entries[-1]["parsed_command"] == "U,0,30,5"
+    assert ctrl.log_entries[-1]["parsed_command"] == "U,0,30,8"
     ctrl.cleanup()
 
 
@@ -37,12 +37,12 @@ def test_move_steps_and_continuous_then_stop():
     ctrl._process_input("step 2 move backward 100 steps")
     expected = (0 + ((-100 * 360) // ctrl.STEPS_PER_REV)) % 360
     assert ctrl.stepper_angles[1] == expected
-    assert ctrl.log_entries[-1]["parsed_command"] == "Y,1,-100,5"
+    assert ctrl.log_entries[-1]["parsed_command"] == "Y,1,-100,8"
 
     ctrl._process_input("step two move forward continuously quickly")
     assert ctrl.stepper_running[1] is True
-    assert ctrl.stepper_speeds[1] == 9
-    assert ctrl.log_entries[-1]["parsed_command"] == "X,1,1,9"
+    assert ctrl.stepper_speeds[1] == 16
+    assert ctrl.log_entries[-1]["parsed_command"] == "X,1,1,16"
 
     ctrl._process_input("step 2 stop")
     assert ctrl.stepper_running[1] is False
@@ -100,12 +100,30 @@ def test_missing_continuous_keyword_is_parse_failure():
     ctrl.cleanup()
 
 
+def test_speed_level_command_updates_live_speed_state():
+    ctrl = MockController()
+
+    ctrl._process_input("step 1 slow")
+    assert ctrl.stepper_speeds[0] == 3
+    assert ctrl.log_entries[-1]["parsed_command"] == "C,0,3"
+
+    ctrl._process_input("step 1 normal")
+    assert ctrl.stepper_speeds[0] == 8
+    assert ctrl.log_entries[-1]["parsed_command"] == "C,0,8"
+
+    ctrl._process_input("step 1 faster")
+    assert ctrl.stepper_speeds[0] == 16
+    assert ctrl.log_entries[-1]["parsed_command"] == "C,0,16"
+
+    ctrl.cleanup()
+
+
 def test_chinese_input_logs_chinese_feedback_and_rejects_servo_phrase():
     ctrl = MockController()
 
     ctrl._process_input("第一电机旋转三度")
     assert ctrl.log_entries[-1]["tts_messages"][0] == "收到指令：第一电机旋转三度"
-    assert ctrl.log_entries[-1]["parsed_command"] == "U,0,3,5"
+    assert ctrl.log_entries[-1]["parsed_command"] == "U,0,3,8"
 
     output = io.StringIO()
     with contextlib.redirect_stdout(output):

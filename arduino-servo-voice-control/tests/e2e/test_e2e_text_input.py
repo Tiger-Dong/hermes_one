@@ -66,7 +66,7 @@ def test_continuous_move_and_stop_sequence():
 
     assert len(statuses) >= 3, stdout
     assert statuses[1]["stepper_running"]["1"] is True
-    assert statuses[1]["stepper_speeds"]["1"] == 9
+    assert statuses[1]["stepper_speeds"]["1"] == 16
     assert statuses[2]["stepper_running"]["1"] is False
 
 

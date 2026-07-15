@@ -8,6 +8,7 @@
 
 - 程序默认自动探测最多 `3` 块 Arduino 面板；每块面板控制 `2` 个步进，共最多 `6` 个步进，可通过 `--boards` 或 `ARDUINO_BOARD_COUNT` 限制使用数量。
 - 指令解析流程为双通道：优先英文规则解析（忽略大小写），未命中时回退到中文/拼音归一化解析。
+- 默认速度已与 `normal` 动态对齐：`slow=3`、`normal=default=8`、`fast=16`，主控、测试和固件保持一致。
 - 文件批处理模式执行结束后会输出统计并生成 JSON 报告到 `logs/`。
 - 新增英文命令回归测试（flow + e2e + parse 矩阵）。
 
@@ -18,7 +19,7 @@
 - 🔧 步进电机精确定位（0-360°）与连续旋转
 - 🔢 支持按步数移动（move N steps）
 - 📐 相对/绝对角度控制
-- ⚡ 速度调节：`slowly=2`, `default=5`, `quickly=9`
+- ⚡ 速度调节：`slowly=3`, `default=normal=8`, `quickly=16`
 - 🎛️ **多设备支持**: 默认自动检测最多 3 块 Arduino 面板，共 6 个步进
 - 📤 **批量指令**: 全部归零 / 全部归位 / 查询状态 / 所有停止
 
@@ -112,26 +113,30 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 ## 英文命令格式
 
 格式要点（忽略大小写）：
-- 主体：`step 1|2|3...` 或 `step one|two|three...`
-- 动作：`rotate` / `move` / `stop`
+- 主体：`step 1|2|3...`、`step one|two|three...`，也兼容 `stepper two` 这类说法
+- 动作：`rotate` / `turn` / `move` / `stop`
 - rotate 方向：`clockwise` / `counterclockwise`（缺省 `clockwise`）
 - move 方向：`forward` / `backward`（缺省 `forward`）
 - rotate 数值：`N degrees`
-- move 数值：`N steps`，省略数字表示持续 move
+- move 数值：`N steps` 或 `N degrees`
+- 持续 move：必须显式带 `continuously`，例如 `move forward continuously`
 - 数值支持阿拉伯数字与英文数字词（如 `15` / `fifteen`，`50` / `fifty`）
-- 速度：`quickly`(9) / `slowly`(2)，缺省 5
+- 速度：`quickly`(16) / `slowly`(3)，`normal`(8)，缺省速度与 `normal` 一致，都是 8
+- 运行中调速：`slow` / `slower`(3)，`normal`(8)，`fast` / `faster`(16)
 
 示例：
 - `step 1 rotate clockwise 20 degrees`
+- `stepper two turn clockwise thirty degree`
 - `step 2 rotate 50 degrees slowly`
 - `step two rotate counterclockwise 15 degrees`
 - `step two rotate counterclockwise fifteen degrees`
 - `step four rotate fifty degrees`
-- `step three move forward`
-- `step 2 move forward quickly`
+- `step two move backward 50 degrees`
 - `step four move forward 1000 steps`
 - `step 2 move backward 100 steps`
-- `step 2 move backward`
+- `step 2 move backward continuously`
+- `step 2 move forward continuously quickly`
+- `step three fast`
 - `step 2 stop`
 
 ## 中文命令格式（已恢复）
@@ -153,7 +158,7 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 
 - 默认设备名：`张飞`、`赵云`、`前张飞`、`前赵云`、`右张飞`、`右赵云`
 - 兼容编号称呼：`一号` 到 `六号`
-- 兼容调试称呼：`粗调`、`细调`
+- 兼容调试称呼：`粗调`、`细调`、`前粗调`、`前细调`、`右粗调`、`右细调`
 
 ## 串口协议 V5
 
@@ -167,7 +172,7 @@ uv run voice_controller.py --one-shot --no-feedback --status-json
 | W | `W,id,0` | 归零 |
 | X | `X,id,direction,speed` | 连续旋转（1=CW, 2=CCW） |
 | Y | `Y,id,signed_steps,speed` | 按步数移动（正=forward, 负=backward） |
-| C | `C,id,speed` | 设置速度（1-10） |
+| C | `C,id,speed` | 设置速度（1-16） |
 | Z | `Z,id,0` | 停止 |
 | D | `D,angle` | 批量移动到指定角度，例如 `D,0`=全部归零，`D,90`=全部归位 |
 | E | `E` | 查询所有状态 |
