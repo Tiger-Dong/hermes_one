@@ -1,0 +1,14 @@
+# English command sample file for --file mode
+Step two: Rotate counterclockwise, fifteen degrees.
+Step four: Rotate fifty degrees.
+step 1 rotate clockwise 20 degrees
+step 2 rotate 50 degrees slowly
+step two rotate counterclockwise 15 degrees
+step three move forward
+step 2 move forward quickly
+step 4 move forward 1000 steps
+step 2 move backward 100 steps
+step 2 move backward
+step 2 stop
+all home
+report status
