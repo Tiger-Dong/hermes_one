@@ -1,6 +1,6 @@
-# Hermes One
+# voice-controlled-michelson-interferometer
 
-Hermes One is a Python and Arduino controller for the adjustment motors of a Michelson interferometer. The current version accepts English and Chinese text commands and sends them over serial to up to three Arduino boards controlling six stepper motors.
+voice-controlled-michelson-interferometer is a Python and Arduino controller for the adjustment motors of a Michelson interferometer. The current version accepts English and Chinese text commands and sends them over serial to up to three Arduino boards controlling six stepper motors.
 
 - [Controller setup and command reference](arduino-servo-voice-control/README.md)
 - [Python controller](arduino-servo-voice-control/voice_controller.py)
